@@ -29,6 +29,9 @@ for (const file of requiredFiles) {
 const cjsRoot = execSync("node -e \"const sdk=require('./dist/cjs'); console.log(typeof sdk.createRouter)\"").toString().trim();
 assert.equal(cjsRoot, "function");
 
+const cjsSplit = execSync("node -e \"const sdk=require('./dist/cjs'); const r=sdk.createRouter(8453); console.log(typeof r.splitSwap)\"").toString().trim();
+assert.equal(cjsSplit, "function");
+
 const cjsWallet = execSync("node -e \"const wallet=require('./dist/cjs/wallet.js'); console.log(typeof wallet.createBurnerWallet)\"").toString().trim();
 assert.equal(cjsWallet, "function");
 
@@ -40,6 +43,9 @@ assert.equal(cjsWagmi, "function");
 
 const esmRoot = execSync("node --input-type=module -e \"const sdk=await import('./dist/esm/index.js'); console.log(typeof sdk.createRouter)\"").toString().trim();
 assert.equal(esmRoot, "function");
+
+const esmSplit = execSync("node --input-type=module -e \"const sdk=await import('./dist/esm/index.js'); const r=sdk.createRouter(8453); console.log(typeof r.splitSwap)\"").toString().trim();
+assert.equal(esmSplit, "function");
 
 const esmWallet = execSync("node --input-type=module -e \"const wallet=await import('./dist/esm/wallet.js'); console.log(typeof wallet.createBurnerWallet)\"").toString().trim();
 assert.equal(esmWallet, "function");

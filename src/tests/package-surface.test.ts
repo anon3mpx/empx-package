@@ -21,6 +21,7 @@ const requiredRootExports = [
   "signPermit",
   "toViemTransaction",
   "toWagmiTransaction",
+  "buildSplitMultiSwapWithIntegratorCalldata",
 ] as const;
 
 for (const key of requiredRootExports) {
@@ -36,5 +37,10 @@ const requiredToolSchemas = [
 for (const key of requiredToolSchemas) {
   assert.notEqual(root.TOOL_SCHEMAS[key], undefined, `missing tool schema: ${key}`);
 }
+
+const splitRouter = root.createRouter(root.CHAIN_IDS.BASE);
+assert.equal(typeof splitRouter.splitSwap, "function");
+assert.equal(typeof splitRouter.checkSplitAllowance, "function");
+assert.equal(typeof splitRouter.getSplitApprovalCalldataForAmount, "function");
 
 console.log("package-surface: required root exports and tool schemas present");

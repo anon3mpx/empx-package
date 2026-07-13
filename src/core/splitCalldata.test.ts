@@ -13,6 +13,7 @@ import {
   SwapKind,
   SplitCalldataError,
 } from "./splitCalldata.js";
+import * as splitCalldataModule from "./splitCalldata.js";
 
 // ─── Test harness ─────────────────────────────────────────────────────────────
 
@@ -206,6 +207,50 @@ test("encoded calldata round-trips via Interface.decodeFunctionData", () => {
   if (legs[1].trade.amountIn !== BigInt(400)) {
     throw new Error(`leg 1 amountIn mismatch: ${legs[1].trade.amountIn}`);
   }
+});
+
+test("V2 calldata encodes one batch-wide integratorId", () => {
+  const builder = (
+    splitCalldataModule as unknown as {
+      buildSplitMultiSwapWithIntegratorCalldata?: (
+        input: Parameters<typeof buildSplitMultiSwapCalldata>[0],
+        integratorId: string,
+      ) => ReturnType<typeof buildSplitMultiSwapCalldata>;
+    }
+  ).buildSplitMultiSwapWithIntegratorCalldata;
+
+  if (typeof builder !== "function") {
+    throw new Error("buildSplitMultiSwapWithIntegratorCalldata is missing");
+  }
+
+  const integratorId = `0x${"ab".repeat(32)}`;
+  const result = builder(
+    {
+      chainConfig: CHAIN_WITH_MC,
+      recipient: RECIPIENT,
+      feeBps: 28,
+      legs: [
+        {
+          amountIn: "100",
+          minAmountOut: "90",
+          path: [TOKEN_A, TOKEN_B],
+          adapters: [ADAPTER],
+          kind: SwapKind.ERC20_TO_ERC20,
+        },
+      ],
+    },
+    integratorId,
+  );
+
+  const iface = new ethers.Interface([
+    "function multiSwapWithIntegrator((uint8 kind,(uint256 amountIn,uint256 amountOut,address[] path,address[] adapters) trade,address recipient,uint256 fee,uint256 nativeValue)[] legs,bytes32 integratorId) payable",
+  ]);
+  const decoded = iface.decodeFunctionData(
+    "multiSwapWithIntegrator",
+    result.data,
+  );
+
+  assertEqual(decoded[1].toLowerCase(), integratorId, "integratorId");
 });
 
 test("throws INVALID_LEGS on > 10 legs", () => {

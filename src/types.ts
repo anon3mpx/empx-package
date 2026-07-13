@@ -37,6 +37,32 @@ export type ApprovalAmountMode = "exact" | "unlimited";
 export interface ApprovalCalldataOptions { mode?: ApprovalAmountMode; amount?: string | bigint; }
 export type SwapType = "WrapNative" | "UnwrapNative" | "NativeToERC20" | "ERC20ToNative" | "ERC20ToERC20";
 export interface SwapResult { tradeInfo: TradeInfo; calldata: CalldataResult; swapType: SwapType; }
+export type SplitRoutingMode = "single" | "auto" | "split";
+export interface SplitSwapOptions {
+  /** "auto" uses split only when supported and beneficial. Default: "auto". */
+  routing?: SplitRoutingMode;
+  maxSteps?: number;
+  slippageBps?: number;
+  maxSplits?: number;
+  minSavingsBps?: number;
+  feeContext?: FeeResolutionContext;
+}
+export interface SplitSwapLegResult {
+  shareBps: number;
+  /** Gross leg input. Split legs sum exactly to the user's amountIn. */
+  amountIn: string;
+  expectedOut: string;
+  minAmountOut: string;
+  path: string[];
+  adapters: string[];
+}
+export interface SplitSwapResult extends SwapResult {
+  routing: "single" | "split";
+  splits?: SplitSwapLegResult[];
+  splitSavingsBps?: number;
+  /** ERC-20 spender for this prepared route. Present for split execution. */
+  approvalTarget?: string;
+}
 export interface ExecuteSwapResult extends SwapResult { hash: string; receipt: unknown; }
 export interface QuoteUSDResult { usd: number; pricePerToken: number; decimals: number; humanAmount: number; }
 
@@ -80,6 +106,8 @@ export const ERROR_CODES = {
   QUOTE_EXPIRED: "QUOTE_EXPIRED",
   RPC_ERROR: "RPC_ERROR",
   PRICE_FETCH_FAILED: "PRICE_FETCH_FAILED",
+  SPLIT_UNAVAILABLE: "SPLIT_UNAVAILABLE",
+  SPLIT_NOT_BENEFICIAL: "SPLIT_NOT_BENEFICIAL",
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];
@@ -135,6 +163,10 @@ export interface EmpxRouter {
   getUnwrapCalldata(tradeInfo: Pick<TradeInfo, "amountIn">): CalldataResult;
   getApprovalCalldata(tokenAddress: string, amount?: string | bigint): CalldataResult;
   getApprovalCalldataForAmount(tokenAddress: string, options: ApprovalCalldataOptions): CalldataResult;
+  splitSwap(amountIn: string | bigint, tokenIn: string, tokenOut: string, toAddress: string, options?: SplitSwapOptions): Promise<SplitSwapResult>;
+  checkSplitAllowance(tokenAddress: string, ownerAddress: string, requiredAmount: string | bigint): Promise<AllowanceResult>;
+  getSplitApprovalCalldata(tokenAddress: string, amount?: string | bigint): CalldataResult;
+  getSplitApprovalCalldataForAmount(tokenAddress: string, options: ApprovalCalldataOptions): CalldataResult;
   swap(amountIn: string | bigint, tokenIn: string, tokenOut: string, toAddress: string, maxSteps?: number, slippageBps?: number, feeContext?: FeeResolutionContext): Promise<SwapResult>;
   prepareSwap(amountIn: string | bigint, tokenIn: string, tokenOut: string, toAddress: string, maxSteps?: number, slippageBps?: number, feeContext?: FeeResolutionContext): Promise<SwapResult>;
   executeSwap(amountIn: string | bigint, tokenIn: string, tokenOut: string, toAddress: string, maxSteps?: number, slippageBps?: number, feeContext?: FeeResolutionContext): Promise<ExecuteSwapResult>;

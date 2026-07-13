@@ -142,11 +142,20 @@ test("all bundled allocations sum to exactly 10000 bps", () => {
 
 import { ethers } from "ethers";
 
+interface StubResponse {
+  amountOut: bigint;
+  path: string[];
+  gasEstimate: bigint;
+}
+
 /** Stub Provider that returns pre-canned findBestPath results based on the
  *  decoded amountIn argument.  Lets us simulate "smaller amount → different
  *  path" behaviour for split-quality testing. */
 class StubProvider {
-  constructor(private readonly responses: Map<string, { amountOut: bigint; path: string[]; gasEstimate: bigint }>) {}
+  constructor(
+    private readonly responses: Map<string, StubResponse>,
+    private readonly resolveResponse?: (amountIn: bigint) => StubResponse,
+  ) {}
 
   // ethers.Provider surface — only the methods findBestPath actually calls.
   async call(tx: { to: string; data: string }): Promise<string> {
@@ -154,7 +163,7 @@ class StubProvider {
     // is the first 4 bytes; we skip and extract uint256 amountIn at offset 4.
     const amountIn = "0x" + tx.data.slice(10, 74);
     const key = BigInt(amountIn).toString();
-    const r = this.responses.get(key);
+    const r = this.responses.get(key) ?? this.resolveResponse?.(BigInt(key));
     if (!r) throw new Error(`StubProvider has no response for amountIn=${key}`);
     // Encode as the on-chain findBestPath return shape:
     //   (uint256[] amounts, address[] path, address[] adapters, uint256 gasEstimate)
@@ -317,6 +326,42 @@ asyncTest("solver respects maxSplits cap (3 not picked when maxSplits=2)", async
 
   if (result.legs.length > 2) {
     throw new Error(`expected ≤2 legs (maxSplits=2), got ${result.legs.length}`);
+  }
+});
+
+asyncTest("fee-aware solver quotes net amounts and returns gross split inputs", async () => {
+  const queried: string[] = [];
+  const provider = new StubProvider(new Map(), (amountIn) => {
+    queried.push(amountIn.toString());
+    return {
+      amountOut: amountIn === BigInt(9_900) ? amountIn : amountIn + BigInt(100),
+      path: [TOKEN_IN, TOKEN_OUT],
+      gasEstimate: BigInt(120_000),
+    };
+  }) as unknown as ethers.Provider;
+
+  const result = await findBestSplitRouting(
+    provider,
+    STUB_CHAIN_CONFIG,
+    BigInt(10_000),
+    TOKEN_IN,
+    TOKEN_OUT,
+    1,
+    { maxSplits: 2, feeBps: 100 },
+  );
+
+  if (!queried.includes("9900")) {
+    throw new Error(`expected net baseline query 9900, got ${queried.join(",")}`);
+  }
+  if (result.routing !== "split") {
+    throw new Error(`expected fee-aware fixture to select split, got ${result.routing}`);
+  }
+  const grossTotal = result.legs.reduce(
+    (sum, leg) => sum + BigInt(leg.amountIn),
+    BigInt(0),
+  );
+  if (grossTotal !== BigInt(10_000)) {
+    throw new Error(`gross legs sum to ${grossTotal}, expected 10000`);
   }
 });
 

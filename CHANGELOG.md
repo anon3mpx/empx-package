@@ -5,6 +5,23 @@ All notable changes to this SDK are documented here. Format follows
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **Inline split-swap orchestration** — every existing router factory now returns routers with `splitSwap()`, using `auto`, `split`, or `single` selection without changing `swap()`, `prepareSwap()`, or `executeSwap()`.
+- **Split approval helpers** — added allowance and exact/unlimited approval methods that target the multicall router for split execution.
+- **Verified multicall registry** — added deployed router addresses for Base, Arbitrum, and Optimism.
+- **V2 compatibility adapter** — added cached `multicallVersion()` detection and `multiSwapWithIntegrator(..., bytes32 integratorId)` encoding so a future ABI-compatible deployment can be activated by replacing its configured address.
+
+### Changed
+
+- **Fee-correct split solving** — allocations remain gross for execution while path quotes use post-protocol-fee amounts, preventing double fee deduction.
+- **Split quote metadata** — per-leg slippage minima, aggregate executable output, affiliate fee metadata, integrator attribution, savings, and the split approval target are returned together.
+- **Safe fallback behavior** — `auto` uses the existing single-route flow when split is unavailable, native-token guarded, V1 lacks integrator support, or splitting is not beneficial; unexpected RPC and encoding failures remain visible.
+
+---
+
 ## [2.1.0] — 2026-06-24
 
 ### Added
