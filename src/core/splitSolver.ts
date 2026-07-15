@@ -20,8 +20,8 @@
 //   is picked) via a multicall of N separate swapNoSplit calls.
 //
 // Correctness invariants:
-//   • Protocol fee deducted ONCE from total amountIn before any leg quoting.
-//   • Per-leg amounts sum exactly to the post-fee amount (dust → last leg).
+//   • Gross allocation amounts sum exactly to user amountIn (dust → last leg).
+//   • Each path quote uses the post-fee amount its on-chain leg will receive.
 //   • Aggregate output minus per-leg gas overhead must beat single's gross.
 //   • Any per-leg query failure → drop that candidate, try the next.
 //   • Single-route path is always returned as a viable baseline.
@@ -29,6 +29,7 @@
 import type { Provider } from "ethers";
 import type { ChainConfig, PathResult } from "../types.js";
 import { findBestPath } from "./pathfinder.js";
+import { applyProtocolFee } from "./fees.js";
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
@@ -77,6 +78,9 @@ export interface SplitSolverOptions {
    *  Defaults to 12 — covers single + ~3-4 split candidates with up to 3 legs
    *  each (deduped by amount).  Hard cap defends against accidental fan-out. */
   maxQueryBudget?: number;
+  /** Protocol fee applied by the on-chain router.  Candidate allocations are
+   *  kept gross for execution while path quotes use their post-fee amounts. */
+  feeBps?: string | number | bigint;
 }
 
 // ─── Default per-leg gas estimates (WEI of native gas) ────────────────────────
@@ -210,8 +214,9 @@ class FindBestPathMemoiser {
  *
  * @param provider     ethers provider
  * @param chainConfig  chain config with routerAbi
- * @param amountIn     POST-FEE amount in.  Caller must apply protocol fee
- *                     BEFORE invoking the solver — keeps split blind to fees.
+ * @param amountIn     Gross user input.  When options.feeBps is set, path
+ *                     quotes use post-fee amounts while returned legs retain
+ *                     gross inputs for exact on-chain execution.
  * @param tokenIn      input token address (use NATIVE for native)
  * @param tokenOut     output token address
  * @param maxSteps     hops within ONE leg's path (1..4, default 3)
@@ -231,6 +236,16 @@ export async function findBestSplitRouting(
   const perLegGasWei      = options.perLegGasWei      ?? DEFAULT_PER_LEG_GAS_WEI;
   const multicallOverhead = options.multicallOverheadWei ?? DEFAULT_MULTICALL_GAS_WEI;
   const queryBudget       = options.maxQueryBudget    ?? 12;
+  const feeBps            = BigInt(options.feeBps ?? 0);
+
+  if (feeBps < BigInt(0) || feeBps >= BigInt(10_000)) {
+    throw new Error(`splitSolver: feeBps must be between 0 and 9999, got ${feeBps}`);
+  }
+
+  const toQuoteAmount = (grossAmount: bigint): bigint =>
+    feeBps === BigInt(0)
+      ? grossAmount
+      : applyProtocolFee(grossAmount, feeBps);
 
   const memoiser = new FindBestPathMemoiser(
     provider, chainConfig, tokenIn, tokenOut, maxSteps, queryBudget,
@@ -238,7 +253,11 @@ export async function findBestSplitRouting(
 
   // ── 1. Baseline — quote single at full amount ──────────────────────────────
   // ALWAYS queried.  If this fails we have nothing to return — propagate.
-  const singlePath = await memoiser.query(amountIn);
+  const singleQuoteAmount = toQuoteAmount(amountIn);
+  if (singleQuoteAmount <= BigInt(0)) {
+    throw new Error("splitSolver: amountIn is too small after protocol fee deduction");
+  }
+  const singlePath = await memoiser.query(singleQuoteAmount);
   if (!singlePath) {
     throw new Error(
       `splitSolver: single-route quote failed for ${tokenIn} → ${tokenOut} on ${chainConfig.name}`,
@@ -272,11 +291,13 @@ export async function findBestSplitRouting(
     candidatesEval++;
 
     // Allocate per-leg amounts.  Dust goes to last leg so the sum is exact.
-    const legAmounts = divideByBps(amountIn, sharesBps);
+    const grossLegAmounts = divideByBps(amountIn, sharesBps);
+    const quoteLegAmounts = grossLegAmounts.map(toQuoteAmount);
+    if (quoteLegAmounts.some((amount) => amount <= BigInt(0))) continue;
 
     // Query each leg in parallel — memoised, so duplicate (e.g. 50/50 has
     // both legs at the same amount) costs only one RPC call.
-    const legPaths = await Promise.all(legAmounts.map((a) => memoiser.query(a)));
+    const legPaths = await Promise.all(quoteLegAmounts.map((a) => memoiser.query(a)));
 
     // Any leg that failed → drop this candidate.
     if (legPaths.some((p) => p === null)) continue;
@@ -292,7 +313,7 @@ export async function findBestSplitRouting(
       aggregateGas += perLegGasWei;
       legs.push({
         shareBps:    sharesBps[i],
-        amountIn:    legAmounts[i].toString(),
+        amountIn:    grossLegAmounts[i].toString(),
         expectedOut: out.toString(),
         path,
       });

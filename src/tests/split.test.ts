@@ -7,7 +7,8 @@ import {
   createRouter, CHAIN_IDS, CHAINS,
   findBestSplitRouting,
   buildSplitMultiSwapCalldata, buildSplitAggregateTradeInfo,
-  pickSwapKind, SwapKind, SplitCalldataError,
+  applyProtocolFee,
+  pickSwapKind, SwapKind,
 } from "../index.js";
 
 const RPC_URL = process.env.RPC_URL || "https://arb1.arbitrum.io/rpc";
@@ -66,46 +67,39 @@ async function main() {
     assert(false, "findBestSplitRouting succeeds");
   }
 
-  // ── 3. Split calldata (will fail if no MULTICALL_ROUTER_ADDRESS) ───────────
+  // ── 3. Split calldata against the configured V1 deployment ────────────────
 
   console.log("\n── Split calldata builder ──");
   try {
-    const singleRoute = await router.findBestPath(
-      BigInt("100000000000000000"), TOKEN_IN, TOKEN_OUT, 3
-    );
+    const grossAmountIn = BigInt("100000000000000000");
+    const feeBps = BigInt(28);
+    const quotedAmountIn = applyProtocolFee(grossAmountIn, feeBps);
+    const singleRoute = await router.findBestPath(quotedAmountIn, TOKEN_IN, TOKEN_OUT, 3);
 
     const input = {
       chainConfig,
+      recipient: "0x" + "ab".repeat(20),
+      feeBps,
       legs: [{
-        swapKind: SwapKind.NATIVE_TO_ERC20,
-        trade: {
-          amountIn: "100000000000000000",
-          amountOut: singleRoute.amounts[singleRoute.amounts.length - 1],
-          path: singleRoute.path,
-          adapters: singleRoute.adapters,
-        },
-        recipient: "0x" + "ab".repeat(20),
-        fee: "28",
-        nativeValue: "100000000000000000",
+        amountIn: grossAmountIn,
+        minAmountOut: singleRoute.amounts[singleRoute.amounts.length - 1],
+        path: singleRoute.path,
+        adapters: singleRoute.adapters,
+        kind: SwapKind.ERC20_TO_ERC20,
       }],
     };
 
-    try {
-      const calldata = buildSplitMultiSwapCalldata(input as any);
-      assert(!!calldata.to, "calldata has 'to' address");
-      assert(!!calldata.data, "calldata has 'data'");
-      console.log(`  Calldata built: to=${calldata.to.slice(0, 10)}... value=${calldata.value}`);
-    } catch (err) {
-      if (err instanceof SplitCalldataError) {
-        console.log(`  Expected: ${err.code} — MulticallRouter not deployed on this chain`);
-        assert(true, `SplitCalldataError correctly thrown: ${err.code}`);
-      } else {
-        throw err;
-      }
-    }
+    const calldata = buildSplitMultiSwapCalldata(input);
+    assert(
+      calldata.to === chainConfig.MULTICALL_ROUTER_ADDRESS,
+      "calldata targets the configured multicall router",
+    );
+    assert(calldata.data.length > 10, "calldata contains encoded multiSwap data");
+    assert(calldata.value === "0", "ERC20 split calldata sends zero native value");
+    console.log(`  Calldata built: to=${calldata.to.slice(0, 10)}... value=${calldata.value}`);
   } catch (err: any) {
     console.error(`  Calldata builder error: ${err.message}`);
-    assert(false, "split calldata builder succeeds or throws expected error");
+    assert(false, "split calldata builder succeeds against the configured deployment");
   }
 
   // ── 4. pickSwapKind ────────────────────────────────────────────────────────

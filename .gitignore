@@ -9,6 +9,7 @@ dist/
 
 # npm artifacts
 *.tgz
+.npm-cache/
 
 # Logs
 npm-debug.log*
@@ -31,3 +32,6 @@ coverage/
 # IDE
 .vscode/
 .idea/
+
+graphify-out
+docs

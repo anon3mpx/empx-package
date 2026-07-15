@@ -342,7 +342,7 @@ Recommended agent response shape:
     "fee": "28",
     "quoteId": "a3f2c1d4-...",
     "validUntil": 1712345678000,
-    "sdkVersion": "2.1.0"
+    "sdkVersion": "2.2.0"
   },
   "calldata": {
     "to": "0x...",
@@ -594,18 +594,115 @@ const wagmiTx = toWagmiTransaction(prepared.calldata);
 
 ## Split Routing
 
-Split routing helpers are exported as additive advanced APIs:
+Split routing is available on every existing router object; there is no new
+factory or separate router type. This works with `createRouter()`,
+`createAffiliateRouter()`, `createRouters()`, and `getAllChainRouters()`.
 
 ```javascript
-const {
-  findBestSplitRouting,
-  buildSplitMultiSwapCalldata,
-  buildSplitAggregateTradeInfo,
-} = require("empx-swap-sdk");
+const { createRouter, CHAIN_IDS } = require("empx-swap-sdk");
+
+const router = createRouter(CHAIN_IDS.BASE, provider);
+const prepared = await router.splitSwap(
+  amountIn,
+  tokenIn,
+  tokenOut,
+  recipient,
+  {
+    routing: "auto",
+    maxSteps: 3,
+    slippageBps: 200,
+    maxSplits: 3,
+    minSavingsBps: 10,
+  }
+);
+
+console.log(prepared.routing); // "split" or "single"
+console.log(prepared.calldata); // { to, data, value }
 ```
 
-Use the standard router methods for ordinary no-split swaps. Use split routing
-only when your integration explicitly wants multi-leg route construction.
+| `routing` | Behavior |
+| --- | --- |
+| `"auto"` | Uses an atomic split only when deployed, compatible, and beneficial; otherwise returns the existing single-route result. This is the default. |
+| `"split"` | Requires a beneficial split; throws `SPLIT_UNAVAILABLE` or `SPLIT_NOT_BENEFICIAL` instead of falling back. |
+| `"single"` | Calls the existing `router.swap()` flow unchanged. |
+
+When `prepared.routing === "split"`, ERC-20 approval must target the multicall
+router. For a single result, keep using the ordinary approval methods:
+
+```javascript
+if (prepared.routing === "split") {
+  const allowance = await router.checkSplitAllowance(
+    tokenIn,
+    signer.address,
+    amountIn
+  );
+  if (!allowance.approved) {
+    const approval = router.getSplitApprovalCalldataForAmount(tokenIn, {
+      mode: "exact",
+      amount: amountIn,
+    });
+    await (await signer.sendTransaction(approval)).wait();
+  }
+} else {
+  const allowance = await router.checkAllowance(tokenIn, signer.address, amountIn);
+  if (!allowance.approved) {
+    const approval = router.getApprovalCalldataForAmount(tokenIn, {
+      mode: "exact",
+      amount: amountIn,
+    });
+    await (await signer.sendTransaction(approval)).wait();
+  }
+}
+
+const receipt = await (await signer.sendTransaction(prepared.calldata)).wait();
+```
+
+Agent and calldata-only integrations should return `prepared.calldata` and the
+`prepared.routing` discriminator to the wallet/execution layer instead of
+sending the transaction inside the agent.
+
+Batch factories need no special handling:
+
+```javascript
+const routers = createRouters([CHAIN_IDS.BASE, CHAIN_IDS.ARBITRUM], {
+  defaultProvider: provider,
+});
+const prepared = await routers[CHAIN_IDS.ARBITRUM].splitSwap(
+  amountIn,
+  tokenIn,
+  tokenOut,
+  recipient
+);
+```
+
+Current multicall deployments:
+
+| Chain | Chain ID | Multicall router |
+| --- | ---: | --- |
+| Base | 8453 | `0x6B2e4876f4d0D0fb437Ce52c4B67ecde2bAC80ee` |
+| Arbitrum | 42161 | `0xFCc2Dd827E5E398a3288f31f7fF2e4124199001a` |
+| Optimism | 10 | `0xe5E108A8ADF9cB5fb1CF1642C2E1E1980CA1A2BC` |
+
+The current deployments are treated as V1. They support the standard
+ERC-20-to-ERC-20 split path; native-input and native-output requests fall back
+in `auto` mode and are rejected in forced `split` mode.
+
+`createAffiliateRouter()` and `createRouter(..., { integratorId })` also expose
+`splitSwap()`. On the current V1 multicall routers, `auto` returns the existing
+integrator-aware single route because V1 cannot carry `integratorId`. A future
+router can be activated by replacing only `MULTICALL_ROUTER_ADDRESS`, provided
+it retains `multiSwap(...)` and implements both exact V2 signatures:
+
+```solidity
+function multicallVersion() external pure returns (uint256); // returns 2
+function multiSwapWithIntegrator(MulticallLeg[] calldata legs, bytes32 integratorId) external payable;
+```
+
+The SDK detects V2 per provider/address, uses the integrator-aware batch entry
+point automatically, propagates RPC detection failures, and rejects unknown
+versions. Advanced consumers can still import `findBestSplitRouting()`,
+`buildSplitMultiSwapCalldata()`, and
+`buildSplitMultiSwapWithIntegratorCalldata()` directly.
 
 ## Full Example: Execute With ethers.js
 
@@ -675,6 +772,8 @@ try {
 | `AMOUNT_TOO_SMALL` | No | Input too small after protocol fee |
 | `NO_ROUTE_FOUND` | Yes | No route found, possibly transient RPC state |
 | `QUOTE_EXPIRED` | Yes | Quote TTL elapsed and trade info must be refetched |
+| `SPLIT_UNAVAILABLE` | No | Forced split is not deployed or compatible for this request |
+| `SPLIT_NOT_BENEFICIAL` | No | No candidate met the forced split savings threshold |
 
 ## Retry and Rate Limits
 
