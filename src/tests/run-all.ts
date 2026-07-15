@@ -25,8 +25,11 @@ const SUITES: TestSuite[] = [
   { name: "Split Routing", file: "src/tests/split.test.ts", needsRpc: true, slow: true },
   { name: "Split Solver (unit)", file: "src/core/splitSolver.test.ts", needsRpc: false, slow: false },
   { name: "Split Calldata (unit)", file: "src/core/splitCalldata.test.ts", needsRpc: false, slow: false },
+  { name: "Split Multicall Versioning (unit)", file: "src/core/splitMulticall.test.ts", needsRpc: false, slow: false },
+  { name: "Split Swap Orchestrator (unit)", file: "src/core/splitSwap.test.ts", needsRpc: false, slow: false },
   { name: "Router Fees (unit)", file: "src/core/routerFees.test.ts", needsRpc: false, slow: false },
   { name: "Router Execute (unit)", file: "src/router.execute.test.ts", needsRpc: false, slow: false },
+  { name: "Router Split Swap (unit)", file: "src/router.splitSwap.test.ts", needsRpc: false, slow: false },
   { name: "Permit Calldata (unit)", file: "src/core/permit.test.ts", needsRpc: false, slow: false },
   { name: "Approval Modes (unit)", file: "src/core/approval.test.ts", needsRpc: false, slow: false },
   { name: "Viem Adapter (unit)", file: "src/adapters/viem.test.ts", needsRpc: false, slow: false },
@@ -43,7 +46,7 @@ let totalPassed = 0;
 let totalFailed = 0;
 let totalSkipped = 0;
 
-console.log("═══ empx-swap-sdk v2.1.0 Test Suite ═══\n");
+console.log("═══ empx-swap-sdk v2.2.0 Test Suite ═══\n");
 
 for (const suite of SUITES) {
   if (skipRpc && suite.needsRpc) {

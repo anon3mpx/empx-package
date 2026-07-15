@@ -5,7 +5,7 @@ import type {
   EmpxRouter, ChainInfo, TradeInfo, PathResult, AllowanceResult,
   CalldataResult, SwapResult, QuoteUSDResult, AffiliateConfig,
   AffiliateEarning, RouterConfig, FeeResolutionContext, ProviderInput,
-  BatchRouterConfig,
+  BatchRouterConfig, SplitSwapOptions,
 } from "./types.js";
 import { ERROR_CODES } from "./types.js";
 import { getChainConfig, getSupportedChainIds, stripRouterAbi } from "./chains/index.js";
@@ -29,12 +29,13 @@ import {
 } from "./core/quotes.js";
 import { ERC20_ABI } from "./core/abi.js";
 import { EmpxError } from "./core/errors.js";
+import { prepareSplitSwap } from "./core/splitSwap.js";
 import {
   validateTradeParams, validateAffiliateConfig,
   assertQuoteNotExpired, isValidAddress,
 } from "./core/validators.js";
 
-const SDK_VERSION = "2.1.0";
+const SDK_VERSION = "2.2.0";
 const QUOTE_TTL_MS = 30_000;
 
 // ─── Helpers ───────────────────────────────────────────────────────────────────
@@ -260,10 +261,11 @@ function createSingleRouter(
   }
 
   async function checkAllowanceInternal(
-    tokenAddress: string, ownerAddress: string, requiredAmount: string | bigint
+    tokenAddress: string, ownerAddress: string, requiredAmount: string | bigint,
+    spenderAddress = chainConfig.ROUTER_ADDRESS,
   ): Promise<AllowanceResult> {
     const token = new ethers.Contract(tokenAddress, ERC20_ABI as ethers.InterfaceAbi, _provider);
-    const allowance = await token["allowance"](ownerAddress, chainConfig.ROUTER_ADDRESS);
+    const allowance = await token["allowance"](ownerAddress, spenderAddress);
     return {
       approved: allowance >= BigInt(requiredAmount),
       allowance: allowance.toString(),
@@ -276,6 +278,19 @@ function createSingleRouter(
     tokenOut?: string,
   ): bigint {
     return resolveFeeBps(feeContext, tokenIn, tokenOut);
+  }
+
+  function requireMulticallAddress(): string {
+    const address = chainConfig.MULTICALL_ROUTER_ADDRESS;
+    if (!address) {
+      throw new EmpxError(
+        ERROR_CODES.SPLIT_UNAVAILABLE,
+        `Split routing is not deployed on chain ${chainConfig.chainId}`,
+        false,
+        { chainId: chainConfig.chainId },
+      );
+    }
+    return address;
   }
 
   // ─── Calldata helpers (auto-select standard vs integrator ABI) ───────────────
@@ -396,6 +411,88 @@ function createSingleRouter(
 
     getApprovalCalldataForAmount(tokenAddress, options) {
       return getApprovalCalldataForAmount(tokenAddress, chainConfig.ROUTER_ADDRESS, options);
+    },
+
+    async splitSwap(
+      amountIn: string | bigint,
+      tokenIn: string,
+      tokenOut: string,
+      toAddress: string,
+      options: SplitSwapOptions = {},
+    ) {
+      const feeBps = getFeeBps(options.feeContext, tokenIn, tokenOut);
+      const affiliateFeeBps = affiliateConfig
+        ? affiliateAbsoluteBps(feeBps, affiliateConfig.feeBps).toString()
+        : "0";
+
+      return prepareSplitSwap(
+        {
+          amountIn,
+          tokenIn,
+          tokenOut,
+          recipient: toAddress,
+          options,
+        },
+        {
+          provider: _provider,
+          chainConfig,
+          feeBps,
+          affiliateFeeBps,
+          sdkVersion: SDK_VERSION,
+          integratorId,
+          singleFallback: async (solverResult) => {
+            const solverLeg = solverResult?.routing === "single"
+              ? solverResult.legs[0]
+              : undefined;
+
+            if (solverLeg && !hasTokenCycle(solverLeg.path.path)) {
+              const tradeInfo = buildTradeInfo(
+                solverLeg.path,
+                options.slippageBps ?? 200,
+                feeBps,
+                amountIn,
+              );
+              const calldata = buildSwapCalldata(tradeInfo, toAddress);
+              return {
+                tradeInfo,
+                calldata,
+                swapType: "ERC20ToERC20" as const,
+              };
+            }
+
+            return router.swap(
+              amountIn,
+              tokenIn,
+              tokenOut,
+              toAddress,
+              options.maxSteps ?? 3,
+              options.slippageBps ?? 200,
+              options.feeContext,
+            );
+          },
+        },
+      );
+    },
+
+    checkSplitAllowance(tokenAddress, ownerAddress, requiredAmount) {
+      return checkAllowanceInternal(
+        tokenAddress,
+        ownerAddress,
+        requiredAmount,
+        requireMulticallAddress(),
+      );
+    },
+
+    getSplitApprovalCalldata(tokenAddress, amount) {
+      return getApprovalCalldata(tokenAddress, requireMulticallAddress(), amount);
+    },
+
+    getSplitApprovalCalldataForAmount(tokenAddress, options) {
+      return getApprovalCalldataForAmount(
+        tokenAddress,
+        requireMulticallAddress(),
+        options,
+      );
     },
 
     async swap(amountIn, tokenIn, tokenOut, toAddress, maxSteps = 3, slippageBps = 200, feeContext) {

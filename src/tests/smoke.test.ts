@@ -93,6 +93,26 @@ assert(typeof arb.estimateAffiliateEarning === "function", "estimateAffiliateEar
 assert(arb.affiliate === undefined, "No affiliate by default");
 assert(arb.integratorId === undefined, "No integratorId by default");
 
+const splitDeployments: Record<number, string> = {
+  [CHAIN_IDS.BASE]: "0x6B2e4876f4d0D0fb437Ce52c4B67ecde2bAC80ee",
+  [CHAIN_IDS.ARBITRUM]: "0xFCc2Dd827E5E398a3288f31f7fF2e4124199001a",
+  [CHAIN_IDS.OPTIMISM]: "0xe5E108A8ADF9cB5fb1CF1642C2E1E1980CA1A2BC",
+};
+
+for (const [chainIdRaw, expected] of Object.entries(splitDeployments)) {
+  const router = createRouter(Number(chainIdRaw));
+  assert(router.isSplitAvailable(), `split routing available on ${chainIdRaw}`);
+  assert(
+    router.chain.MULTICALL_ROUTER_ADDRESS === expected,
+    `multicall address matches deployment on ${chainIdRaw}`,
+  );
+}
+
+assert(
+  !createRouter(CHAIN_IDS.PULSECHAIN).isSplitAvailable(),
+  "split routing remains unavailable without a deployment",
+);
+
 // Affiliate router (V1 compat)
 const affId = "0x" + "ab".repeat(32);
 const affRouter = createAffiliateRouter(42161, affId, "https://arb1.arbitrum.io/rpc");

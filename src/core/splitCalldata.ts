@@ -73,6 +73,10 @@ const MULTICALL_ROUTER_ABI = [
   },
 ];
 
+const MULTICALL_ROUTER_V2_ABI = [
+  "function multiSwapWithIntegrator((uint8 kind,(uint256 amountIn,uint256 amountOut,address[] path,address[] adapters) trade,address recipient,uint256 fee,uint256 nativeValue)[] legs,bytes32 integratorId) payable",
+];
+
 // Kind enum values must match Solidity contract exactly.
 export const SwapKind = {
   ERC20_TO_ERC20:    0,
@@ -148,6 +152,68 @@ export class SplitCalldataError extends Error {
 export function buildSplitMultiSwapCalldata(
   input: BuildSplitCalldataInput,
 ): CalldataResult {
+  const { chainConfig, encodedLegs, totalNativeValue } = prepareSplitCalldata(input);
+
+  const iface = new ethers.Interface(MULTICALL_ROUTER_ABI as ethers.InterfaceAbi);
+  const data  = iface.encodeFunctionData("multiSwap", [encodedLegs]);
+
+  return {
+    to:    chainConfig.MULTICALL_ROUTER_ADDRESS!,
+    data,
+    value: totalNativeValue.toString(),
+  };
+}
+
+/**
+ * Encodes the V2 multicall entrypoint. The integrator identifier is supplied
+ * once for the whole atomic batch; each underlying leg still receives the
+ * same protocol fee and recipient as V1.
+ */
+export function buildSplitMultiSwapWithIntegratorCalldata(
+  input: BuildSplitCalldataInput,
+  integratorId: string,
+): CalldataResult {
+  if (!ethers.isHexString(integratorId, 32)) {
+    throw new SplitCalldataError(
+      "INVALID_INTEGRATOR_ID",
+      `integratorId must be exactly 32 bytes: ${integratorId}`,
+    );
+  }
+
+  const { chainConfig, encodedLegs, totalNativeValue } = prepareSplitCalldata(input);
+  const iface = new ethers.Interface(MULTICALL_ROUTER_V2_ABI);
+  const data = iface.encodeFunctionData("multiSwapWithIntegrator", [
+    encodedLegs,
+    integratorId,
+  ]);
+
+  return {
+    to: chainConfig.MULTICALL_ROUTER_ADDRESS!,
+    data,
+    value: totalNativeValue.toString(),
+  };
+}
+
+interface PreparedSplitCalldata {
+  chainConfig: ChainConfig;
+  encodedLegs: Array<{
+    kind: SwapKindValue;
+    trade: {
+      amountIn: bigint;
+      amountOut: bigint;
+      path: string[];
+      adapters: string[];
+    };
+    recipient: string;
+    fee: bigint;
+    nativeValue: bigint;
+  }>;
+  totalNativeValue: bigint;
+}
+
+function prepareSplitCalldata(
+  input: BuildSplitCalldataInput,
+): PreparedSplitCalldata {
   const { chainConfig, recipient, feeBps, legs } = input;
 
   if (!chainConfig.MULTICALL_ROUTER_ADDRESS) {
@@ -217,13 +283,10 @@ export function buildSplitMultiSwapCalldata(
     };
   });
 
-  const iface = new ethers.Interface(MULTICALL_ROUTER_ABI as ethers.InterfaceAbi);
-  const data  = iface.encodeFunctionData("multiSwap", [encodedLegs]);
-
   return {
-    to:    chainConfig.MULTICALL_ROUTER_ADDRESS,
-    data,
-    value: totalNativeValue.toString(),
+    chainConfig,
+    encodedLegs,
+    totalNativeValue,
   };
 }
 
@@ -243,20 +306,39 @@ export function pickSwapKind(isNativeIn: boolean, isNativeOut: boolean): SwapKin
 // SplitResult so callers can keep their existing TradeInfo-shaped code
 // while still rendering the per-leg breakdown from split.legs[].
 
+export interface SplitTradeInfoOptions {
+  slippageBps?: number;
+  affiliateFeeBps?: string | number | bigint;
+  integratorId?: string;
+}
+
 export function buildSplitAggregateTradeInfo(
   split: SplitResult,
   feeBps: string | number | bigint,
   totalAmountIn: string | bigint,
   sdkVersion: string,
   quoteTtlMs = 30_000,
+  options: SplitTradeInfoOptions = {},
 ): TradeInfo {
   if (split.legs.length === 0) {
     throw new SplitCalldataError("INVALID_LEGS", "SplitResult has no legs");
   }
 
-  // Sum minAmountOut across legs — caller can apply slippage upstream.
+  const slippageBps = options.slippageBps ?? 0;
+  if (!Number.isInteger(slippageBps) || slippageBps < 0 || slippageBps > 10_000) {
+    throw new SplitCalldataError(
+      "INVALID_LEGS",
+      `slippageBps must be an integer between 0 and 10000, got ${slippageBps}`,
+    );
+  }
+
+  // Apply slippage exactly once per leg, then sum the executable minima.
   let totalMinOut: bigint = BigInt(0);
-  for (const leg of split.legs) totalMinOut += BigInt(leg.expectedOut);
+  for (const leg of split.legs) {
+    totalMinOut += (
+      BigInt(leg.expectedOut) * BigInt(10_000 - slippageBps)
+    ) / BigInt(10_000);
+  }
 
   // The "path" field in the aggregate is the LARGEST leg's path — used
   // for UI display only.  Callers needing per-leg detail read split.legs[].
@@ -266,11 +348,11 @@ export function buildSplitAggregateTradeInfo(
   );
 
   const now = Date.now();
-  return {
+  const tradeInfo: TradeInfo = {
     amountIn:     totalAmountIn.toString(),
     amountOut:    totalMinOut.toString(),
     fee:          feeBps.toString(),
-    affiliateFee: "0",
+    affiliateFee: (options.affiliateFeeBps ?? 0).toString(),
     totalFeeBps:  feeBps.toString(),
     amounts:      dominantLeg.path.amounts,
     path:         dominantLeg.path.path,
@@ -283,4 +365,6 @@ export function buildSplitAggregateTradeInfo(
     validUntil:   now + quoteTtlMs,
     sdkVersion,
   };
+  if (options.integratorId) tradeInfo.integratorId = options.integratorId;
+  return tradeInfo;
 }

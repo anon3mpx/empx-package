@@ -208,6 +208,7 @@ export type {
 
 export {
   buildSplitMultiSwapCalldata,
+  buildSplitMultiSwapWithIntegratorCalldata,
   buildSplitAggregateTradeInfo,
   pickSwapKind,
   SwapKind,
@@ -217,6 +218,7 @@ export type {
   SwapKindValue,
   SplitLegTrade,
   BuildSplitCalldataInput,
+  SplitTradeInfoOptions,
 } from "./core/splitCalldata.js";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -235,6 +237,10 @@ export type {
   ApprovalCalldataOptions,
   SwapType,
   SwapResult,
+  SplitRoutingMode,
+  SplitSwapOptions,
+  SplitSwapLegResult,
+  SplitSwapResult,
   QuoteUSDResult,
   AffiliateConfig,
   AffiliateEarning,

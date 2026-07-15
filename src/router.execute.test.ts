@@ -22,7 +22,7 @@ async function run() {
 
   assert.equal(prepared.swapType, legacy.swapType);
   assert.deepEqual(prepared.calldata, legacy.calldata);
-  assert.equal(prepared.tradeInfo.sdkVersion, "2.1.0");
+  assert.equal(prepared.tradeInfo.sdkVersion, "2.2.0");
 
   await assert.rejects(
     () => router.executeSwap(
