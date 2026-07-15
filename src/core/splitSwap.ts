@@ -42,7 +42,7 @@ export interface PrepareSplitSwapContext {
   affiliateFeeBps: string;
   sdkVersion: string;
   integratorId?: string;
-  singleFallback: () => Promise<SwapResult>;
+  singleFallback: (solverResult?: SplitResult) => Promise<SwapResult>;
   findSplit?: typeof findBestSplitRouting;
   resolveVersion?: typeof getMulticallVersion;
 }
@@ -199,6 +199,9 @@ export async function prepareSplitSwap(
   );
 
   if (split.routing === "single") {
+    if (routing === "auto") {
+      return asSingle(await context.singleFallback(split));
+    }
     return fallbackOrThrow(
       routing,
       context,

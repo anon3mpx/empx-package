@@ -33,7 +33,7 @@ type Prepare = (
     affiliateFeeBps: string;
     sdkVersion: string;
     integratorId?: string;
-    singleFallback: () => Promise<SwapResult>;
+    singleFallback: (solverResult?: SplitResult) => Promise<SwapResult>;
     findSplit: (...args: any[]) => Promise<SplitResult>;
     resolveVersion: (...args: any[]) => Promise<1 | 2>;
   },
@@ -137,7 +137,7 @@ const SINGLE_RESULT: SwapResult = {
     quoteId: "single",
     timestamp: 1,
     validUntil: 2,
-    sdkVersion: "2.1.0",
+    sdkVersion: "2.2.0",
   },
   calldata: { to: CHAIN.ROUTER_ADDRESS, data: "0x12345678", value: "0" },
   swapType: "ERC20ToERC20",
@@ -190,15 +190,17 @@ function makeContext(overrides: Partial<{
   versionError: Error;
 }> = {}) {
   let fallbackCalls = 0;
+  let fallbackSolverResult: SplitResult | undefined;
   const context = {
     provider: {} as Provider,
     chainConfig: overrides.chainConfig ?? CHAIN,
     feeBps: BigInt(28),
     affiliateFeeBps: "0",
-    sdkVersion: "2.1.0",
+    sdkVersion: "2.2.0",
     integratorId: overrides.integratorId,
-    singleFallback: async () => {
+    singleFallback: async (solverResult?: SplitResult) => {
       fallbackCalls++;
+      fallbackSolverResult = solverResult;
       return SINGLE_RESULT;
     },
     findSplit: async () => overrides.solverResult ?? WINNING_SPLIT,
@@ -207,7 +209,11 @@ function makeContext(overrides: Partial<{
       return overrides.version ?? 1;
     },
   };
-  return { context, fallbackCalls: () => fallbackCalls };
+  return {
+    context,
+    fallbackCalls: () => fallbackCalls,
+    fallbackSolverResult: () => fallbackSolverResult,
+  };
 }
 
 async function main(): Promise<void> {
@@ -299,6 +305,11 @@ async function main(): Promise<void> {
     );
     assertEqual(result.routing, "single", "routing");
     assertEqual(fixture.fallbackCalls(), 1, "fallback calls");
+    assertEqual(
+      fixture.fallbackSolverResult(),
+      LOSING_SPLIT,
+      "fallback receives the already-quoted solver result",
+    );
   });
 
   await test("forced split rejects when it is not beneficial", async () => {

@@ -35,7 +35,7 @@ import {
   assertQuoteNotExpired, isValidAddress,
 } from "./core/validators.js";
 
-const SDK_VERSION = "2.1.0";
+const SDK_VERSION = "2.2.0";
 const QUOTE_TTL_MS = 30_000;
 
 // ─── Helpers ───────────────────────────────────────────────────────────────────
@@ -440,15 +440,36 @@ function createSingleRouter(
           affiliateFeeBps,
           sdkVersion: SDK_VERSION,
           integratorId,
-          singleFallback: () => router.swap(
-            amountIn,
-            tokenIn,
-            tokenOut,
-            toAddress,
-            options.maxSteps ?? 3,
-            options.slippageBps ?? 200,
-            options.feeContext,
-          ),
+          singleFallback: async (solverResult) => {
+            const solverLeg = solverResult?.routing === "single"
+              ? solverResult.legs[0]
+              : undefined;
+
+            if (solverLeg && !hasTokenCycle(solverLeg.path.path)) {
+              const tradeInfo = buildTradeInfo(
+                solverLeg.path,
+                options.slippageBps ?? 200,
+                feeBps,
+                amountIn,
+              );
+              const calldata = buildSwapCalldata(tradeInfo, toAddress);
+              return {
+                tradeInfo,
+                calldata,
+                swapType: "ERC20ToERC20" as const,
+              };
+            }
+
+            return router.swap(
+              amountIn,
+              tokenIn,
+              tokenOut,
+              toAddress,
+              options.maxSteps ?? 3,
+              options.slippageBps ?? 200,
+              options.feeContext,
+            );
+          },
         },
       );
     },

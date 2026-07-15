@@ -44,6 +44,31 @@ const originalNow = Date.now;
 const cryptoObject = globalThis.crypto;
 const originalRandomUUID = cryptoObject.randomUUID;
 
+class CountingPathProvider {
+  calls = 0;
+
+  async call(tx: { data: string }): Promise<string> {
+    this.calls++;
+    const amountIn = BigInt(`0x${tx.data.slice(10, 74)}`);
+    return ethers.AbiCoder.defaultAbiCoder().encode(
+      ["tuple(uint256[] amounts,address[] adapters,address[] path,uint256 gasEstimate)"],
+      [
+        {
+          amounts: [amountIn, amountIn],
+          adapters: [ethers.getAddress(`0x${"11".repeat(20)}`)],
+          path: [base.chain.WRAPPED_NATIVE, base.chain.USD_STABLE],
+          gasEstimate: 0,
+        },
+      ],
+    );
+  }
+
+  async getNetwork() { return { chainId: BigInt(CHAIN_IDS.BASE), name: "base-test" }; }
+  async resolveName(name: string) { return name; }
+  async getBlockNumber() { return 1; }
+  destroy() { /* no-op */ }
+}
+
 async function run(): Promise<void> {
   Date.now = () => 1_700_000_000_000;
   Object.defineProperty(cryptoObject, "randomUUID", {
@@ -70,6 +95,26 @@ async function run(): Promise<void> {
     assert.deepEqual(explicitSingle.tradeInfo, normal.tradeInfo);
     assert.deepEqual(explicitSingle.calldata, normal.calldata);
     assert.equal(explicitSingle.swapType, normal.swapType);
+
+    const countingProvider = new CountingPathProvider();
+    const quoteRouter = createRouter(
+      CHAIN_IDS.BASE,
+      countingProvider as unknown as Provider,
+    );
+    const autoSingle = await quoteRouter.splitSwap(
+      "1000000",
+      quoteRouter.chain.WRAPPED_NATIVE,
+      quoteRouter.chain.USD_STABLE,
+      recipient,
+      { routing: "auto", maxSplits: 3 },
+    );
+
+    assert.equal(autoSingle.routing, "single");
+    assert.equal(
+      countingProvider.calls,
+      12,
+      "non-beneficial auto routing reuses the solver baseline without a 13th quote",
+    );
   } finally {
     Date.now = originalNow;
     Object.defineProperty(cryptoObject, "randomUUID", {
