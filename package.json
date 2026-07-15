@@ -67,11 +67,11 @@
     "test:affiliate": "tsx src/tests/affiliate.test.ts",
     "test:split": "tsx src/tests/split.test.ts",
     "test:unit": "tsx src/core/splitSolver.test.ts && tsx src/core/splitCalldata.test.ts && tsx src/core/feeTiers.test.ts && tsx src/core/affiliateTiers.test.ts && tsx src/wallet/x402Provider.test.ts",
-
-    "release:check": "npm run typecheck && npm run build && npm run test:all && npm pack --dry-run",
-    "release:dry": "npm run release:check && npm publish --dry-run",
-    "release:publish": "npm publish --access public",
-    "prepublishOnly": "npm run typecheck && npm run build && npm run test:all"
+    "release:check": "npm run typecheck && npm run build && npm run test:all -- --no-rpc && npx tsx src/tests/package-build.test.ts && npm pack --dry-run --json --cache ./.npm-cache",
+    "release:check:live": "npm run test:all",
+    "release:dry": "npm run release:check && npm publish --dry-run --ignore-scripts --cache ./.npm-cache",
+    "release:publish": "npm publish --access public --cache ./.npm-cache",
+    "prepublishOnly": "npm run release:check"
   },
   "keywords": [
     "defi",

@@ -9,6 +9,7 @@ dist/
 
 # npm artifacts
 *.tgz
+.npm-cache/
 
 # Logs
 npm-debug.log*
