@@ -101,12 +101,22 @@ const splitDeployments: Record<number, string> = {
 
 for (const [chainIdRaw, expected] of Object.entries(splitDeployments)) {
   const router = createRouter(Number(chainIdRaw));
-  assert(router.isSplitAvailable(), `split routing available on ${chainIdRaw}`);
+  assert(router.isSplitAvailable(), `multicall configured on ${chainIdRaw}`);
+  assert(
+    router.chain.SPLIT_EXECUTION_ENABLED === true,
+    `split execution is enabled on ${chainIdRaw}`,
+  );
   assert(
     router.chain.MULTICALL_ROUTER_ADDRESS === expected,
     `multicall address matches deployment on ${chainIdRaw}`,
   );
+  assert(typeof router.quoteSplitSwap === "function", `quoteSplitSwap exists on ${chainIdRaw}`);
+  assert(typeof router.validateSplitSwap === "function", `validateSplitSwap exists on ${chainIdRaw}`);
 }
+
+assert(ERROR_CODES.SPLIT_VALIDATION_REQUIRED === "SPLIT_VALIDATION_REQUIRED", "split validation error code");
+assert(ERROR_CODES.SPLIT_SIMULATION_FAILED === "SPLIT_SIMULATION_FAILED", "split simulation error code");
+assert(ERROR_CODES.SPLIT_STALE === "SPLIT_STALE", "split stale error code");
 
 assert(
   !createRouter(CHAIN_IDS.PULSECHAIN).isSplitAvailable(),

@@ -357,7 +357,7 @@ export function buildSplitAggregateTradeInfo(
     amounts:      dominantLeg.path.amounts,
     path:         dominantLeg.path.path,
     adapters:     dominantLeg.path.adapters,
-    gasEstimate:  split.gasEstimateWei,
+    gasEstimate:  split.economics?.split.gasUnits ?? split.gasEstimateWei,
     quoteId:      typeof crypto !== "undefined" && crypto.randomUUID
                     ? crypto.randomUUID()
                     : `${now}-${Math.random().toString(36).slice(2)}`,

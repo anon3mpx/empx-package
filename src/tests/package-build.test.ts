@@ -32,6 +32,15 @@ assert.equal(cjsRoot, "function");
 const cjsSplit = execSync("node -e \"const sdk=require('./dist/cjs'); const r=sdk.createRouter(8453); console.log(typeof r.splitSwap)\"").toString().trim();
 assert.equal(cjsSplit, "function");
 
+const cjsSplitV23 = execSync("node -e \"const sdk=require('./dist/cjs'); const r=sdk.createRouter(8453); console.log([typeof r.quoteSplitSwap,typeof r.validateSplitSwap,typeof sdk.quoteSplitGasCosts,typeof sdk.validateSplitExecution].join(','))\"").toString().trim();
+assert.equal(cjsSplitV23, "function,function,function,function");
+
+const cjsCapability = execSync("node -e \"const sdk=require('./dist/cjs'); const r=sdk.createRouter(42161); console.log(String(r.chain.SPLIT_EXECUTION_ENABLED))\"").toString().trim();
+assert.equal(cjsCapability, "true");
+
+const cjsVersion = execSync("node -e \"const sdk=require('./dist/cjs'); const r=sdk.createRouter(42161); r.prepareSwap('1',r.chain.NATIVE_ADDRESS,r.chain.WRAPPED_NATIVE,'0x0000000000000000000000000000000000000001').then(x=>console.log(x.tradeInfo.sdkVersion))\"").toString().trim();
+assert.equal(cjsVersion, "2.3.0");
+
 const cjsWallet = execSync("node -e \"const wallet=require('./dist/cjs/wallet.js'); console.log(typeof wallet.createBurnerWallet)\"").toString().trim();
 assert.equal(cjsWallet, "function");
 
@@ -46,6 +55,15 @@ assert.equal(esmRoot, "function");
 
 const esmSplit = execSync("node --input-type=module -e \"const sdk=await import('./dist/esm/index.js'); const r=sdk.createRouter(8453); console.log(typeof r.splitSwap)\"").toString().trim();
 assert.equal(esmSplit, "function");
+
+const esmSplitV23 = execSync("node --input-type=module -e \"const sdk=await import('./dist/esm/index.js'); const r=sdk.createRouter(8453); console.log([typeof r.quoteSplitSwap,typeof r.validateSplitSwap,typeof sdk.quoteSplitGasCosts,typeof sdk.validateSplitExecution].join(','))\"").toString().trim();
+assert.equal(esmSplitV23, "function,function,function,function");
+
+const esmCapability = execSync("node --input-type=module -e \"const sdk=await import('./dist/esm/index.js'); const r=sdk.createRouter(42161); console.log(String(r.chain.SPLIT_EXECUTION_ENABLED))\"").toString().trim();
+assert.equal(esmCapability, "true");
+
+const esmVersion = execSync("node --input-type=module -e \"const sdk=await import('./dist/esm/index.js'); const r=sdk.createRouter(42161); const x=await r.prepareSwap('1',r.chain.NATIVE_ADDRESS,r.chain.WRAPPED_NATIVE,'0x0000000000000000000000000000000000000001'); console.log(x.tradeInfo.sdkVersion)\"").toString().trim();
+assert.equal(esmVersion, "2.3.0");
 
 const esmWallet = execSync("node --input-type=module -e \"const wallet=await import('./dist/esm/wallet.js'); console.log(typeof wallet.createBurnerWallet)\"").toString().trim();
 assert.equal(esmWallet, "function");

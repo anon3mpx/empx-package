@@ -1,111 +1,106 @@
-// ─── Split Routing Solver ─────────────────────────────────────────────────────
-//
-// Strategic role:
-//   The on-chain aggregator router exposes findBestPath(amount, tokenIn, tokenOut)
-//   which returns ONE optimal path for the given size.  Because routers compute
-//   marginal price impact internally, findBestPath at SMALLER sizes often returns
-//   DIFFERENT paths than at the full size — pools and adapters that lose to the
-//   "best" route at 100% can win at 60%, 40%, etc.
-//
-//   This solver enumerates a handful of allocation candidates (60/40, 50/50,
-//   70/30, etc.), queries findBestPath at each leg's amount in parallel, and
-//   returns the allocation that maximises aggregate output — gated by a
-//   gas-overhead guard so split is only picked when it materially beats single.
-//
-// Why no on-chain solver:
-//   The split decision lives off-chain because it requires comparing N
-//   independent paths.  The on-chain router only knows about one path at a
-//   time.  The SDK orchestrates the comparison; the on-chain
-//   EmpsealMulticallRouter executes the chosen split atomically (when split
-//   is picked) via a multicall of N separate swapNoSplit calls.
-//
-// Correctness invariants:
-//   • Gross allocation amounts sum exactly to user amountIn (dust → last leg).
-//   • Each path quote uses the post-fee amount its on-chain leg will receive.
-//   • Aggregate output minus per-leg gas overhead must beat single's gross.
-//   • Any per-leg query failure → drop that candidate, try the next.
-//   • Single-route path is always returned as a viable baseline.
-
 import type { Provider } from "ethers";
 import type { ChainConfig, PathResult } from "../types.js";
-import { findBestPath } from "./pathfinder.js";
 import { applyProtocolFee } from "./fees.js";
-
-// ─── Public types ─────────────────────────────────────────────────────────────
+import { findBestPath } from "./pathfinder.js";
+import {
+  compareSplitEconomics,
+  quoteSplitGasCosts,
+  SplitEconomicsError,
+  type SplitEconomicsMetadata,
+} from "./splitEconomics.js";
+import {
+  createOnchainSplitRouteReader,
+  enumerateSplitRoutes,
+  quoteSplitRouteAtAmount,
+  type SplitRouteCandidate,
+  type SplitRouteEnumerationResult,
+  type SplitRouteEnumeratorOptions,
+  type SplitRouteReader,
+} from "./splitRouteEnumerator.js";
+import {
+  SplitSafetyError,
+  validateSplitPortfolio,
+  validateSplitRoute,
+} from "./splitSafety.js";
 
 export interface SplitLeg {
-  /** Allocation share in basis points (sum across all legs === 10_000). */
   shareBps: number;
   amountIn: string;
   expectedOut: string;
   path: PathResult;
+  routeId?: string;
+  sourceIds?: string[];
+}
+
+export interface SplitPortfolio {
+  portfolioId: string;
+  estimatedOut: string;
+  splitSavingsBps: number;
+  /** Estimated native gas cost in wei. Prefer economics for full unit metadata. */
+  gasEstimateWei: string;
+  /** Gas-correct gross/minimum/net comparison. */
+  economics: SplitEconomicsMetadata;
+  legs: SplitLeg[];
+  routeIds: string[];
 }
 
 export interface SplitResult {
-  /** Discriminant — 'single' uses the existing no-split flow; 'split'
-   *  requires the EmpsealMulticallRouter bundler on-chain. */
   routing: "single" | "split";
-  /** Total expected output across all legs (no slippage applied). */
   estimatedOut: string;
-  /** Per-leg breakdown when routing === 'split'; single-element array when
-   *  routing === 'single'.  Caller can read uniformly. */
   legs: SplitLeg[];
-  /** When routing === 'split', the basis-point improvement over the best
-   *  single-route alternative AFTER gas-overhead deduction.  Always ≥ 0
-   *  (the solver wouldn't have picked split otherwise). */
   splitSavingsBps: number;
-  /** Diagnostic — total wei of gas expected if THIS routing were executed
-   *  on-chain.  Useful for the caller to surface to UI. */
+  /** Estimated native gas cost in wei. Zero when safe conversion is unavailable. */
   gasEstimateWei: string;
-  /** Diagnostic — total candidates evaluated this round (for telemetry). */
   candidatesEvaluated: number;
+  /** Ranked independently quoted portfolios for later full-batch simulation. */
+  rankedPortfolios?: SplitPortfolio[];
+  quoteBlock?: number;
+  economics?: SplitEconomicsMetadata;
+  selectionReason?:
+    | "ROUTE_ENUMERATION_UNAVAILABLE"
+    | "NO_DISTINCT_ROUTES"
+    | "SPLIT_NOT_BENEFICIAL"
+    | "SPLIT_NOT_BENEFICIAL_AFTER_GAS"
+    | "ECONOMICS_UNAVAILABLE";
 }
 
 export interface SplitSolverOptions {
-  /** Cap on number of legs.  Default 3.  Range 2..4. */
   maxSplits?: number;
-  /** Min savings (in bps) over single before split is picked.  Default 10.
-   *  Below this, single is always returned — the gain is too small to
-   *  justify the extra gas + complexity. */
   minSavingsBps?: number;
-  /** Per-leg base gas overhead in WEI of native gas.  Defaults to a
-   *  conservative ~200k gas × 1 gwei.  Caller should override with a
-   *  per-chain table tuned to actual on-chain costs. */
+  /** @deprecated Unsafe fixed-wei heuristics are ignored; use perLegGasUnits. */
   perLegGasWei?: bigint;
-  /** Multicall wrapper overhead in WEI of native gas.  Default ~50k × 1 gwei. */
+  /** @deprecated Unsafe fixed-wei heuristics are ignored; use multicallOverheadGasUnits. */
   multicallOverheadWei?: bigint;
-  /** Maximum total RPC calls the solver is allowed to make in one invocation.
-   *  Defaults to 12 — covers single + ~3-4 split candidates with up to 3 legs
-   *  each (deduped by amount).  Hard cap defends against accidental fan-out. */
+  /** Conservative gas units for one underlying swap leg. Default: 150000. */
+  perLegGasUnits?: bigint;
+  /** Conservative gas units added by the multicall wrapper. Default: 50000. */
+  multicallOverheadGasUnits?: bigint;
+  /** Used to compare executable minimums after gas. Default: 200 bps. */
+  slippageBps?: number;
+  /** @deprecated Use maxAdapterQueries and maxAllocationQueries. */
   maxQueryBudget?: number;
-  /** Protocol fee applied by the on-chain router.  Candidate allocations are
-   *  kept gross for execution while path quotes use their post-fee amounts. */
+  maxAdapterQueries?: number;
+  maxAllocationQueries?: number;
+  maxRouteCandidates?: number;
+  maxRankedPortfolios?: number;
+  minLegShareBps?: number;
+  topAdaptersPerHop?: number;
+  maxConcurrentQueries?: number;
   feeBps?: string | number | bigint;
 }
 
-// ─── Default per-leg gas estimates (WEI of native gas) ────────────────────────
-//
-// These are conservative starting points.  Tune per chain when more data is
-// available.  Pattern: each leg = ~150k gas; multicall wrapper = ~50k base.
-//
-// 1 gwei is used here as a placeholder gas-price reference; the gas-overhead
-// gate's TRUE work is comparing tokens-out-equivalents, which requires
-// converting wei → tokenOut via an oracle.  In Phase 1 we ship the raw wei
-// estimate and let the bridge-side caller do the USD math when wiring this
-// into a partner-facing quote.  See docs/SPLIT_ROUTING.md §6.
+export interface SplitSolverDependencies {
+  reader?: SplitRouteReader;
+  enumerateRoutes?: typeof enumerateSplitRoutes;
+  quoteRoute?: typeof quoteSplitRouteAtAmount;
+  quoteGasCosts?: typeof quoteSplitGasCosts;
+}
 
-const DEFAULT_PER_LEG_GAS_WEI = BigInt(150_000) * BigInt(1_000_000_000); // 150k @ 1 gwei
-const DEFAULT_MULTICALL_GAS_WEI = BigInt(50_000) * BigInt(1_000_000_000); // 50k @ 1 gwei
+const DEFAULT_PER_LEG_GAS_UNITS = 150_000n;
+const DEFAULT_MULTICALL_GAS_UNITS = 50_000n;
 
-// ─── Allocation candidates ────────────────────────────────────────────────────
-//
-// Each row is bps allocations summing to 10000.  Ordered by experimentally
-// observed quality (50/50 and 60/40 are by far the most common winners; the
-// 3- and 4-way splits are tried last because they incur more gas).
-//
-// Adding more candidates here increases RPC cost linearly with split sizes;
-// the maxQueryBudget guard collapses overflow back into a smaller set.
-
+// Retained as stable low-level exports for backwards compatibility. The new
+// solver generates a broader deterministic grid and refines top portfolios.
 const ALLOCATIONS_2: number[][] = [
   [5000, 5000],
   [6000, 4000],
@@ -113,13 +108,11 @@ const ALLOCATIONS_2: number[][] = [
   [4000, 6000],
   [8000, 2000],
 ];
-
 const ALLOCATIONS_3: number[][] = [
   [4000, 3500, 2500],
   [5000, 3000, 2000],
   [3334, 3333, 3333],
 ];
-
 const ALLOCATIONS_4: number[][] = [
   [3000, 3000, 2000, 2000],
   [4000, 2500, 2000, 1500],
@@ -133,95 +126,119 @@ function candidatesUpTo(maxSplits: number): number[][] {
   return out;
 }
 
-// ─── Math helpers ─────────────────────────────────────────────────────────────
-
-/** Split `amount` across `shares` (basis points) so the sum is EXACTLY equal
- *  to `amount`.  Any dust from integer division goes to the LAST leg. */
 function divideByBps(amount: bigint, sharesBps: number[]): bigint[] {
   let remaining = amount;
-  const out: bigint[] = [];
-  for (let i = 0; i < sharesBps.length; i++) {
-    if (i === sharesBps.length - 1) {
-      out.push(remaining);                          // dust → last leg
-    } else {
-      const slice = (amount * BigInt(sharesBps[i])) / BigInt(10_000);
-      out.push(slice);
-      remaining -= slice;
-    }
-  }
-  return out;
+  return sharesBps.map((share, index) => {
+    if (index === sharesBps.length - 1) return remaining;
+    const leg = amount * BigInt(share) / BigInt(10_000);
+    remaining -= leg;
+    return leg;
+  });
 }
 
 function bpsImprovement(splitOut: bigint, singleOut: bigint): number {
   if (singleOut === BigInt(0)) return 0;
-  // ((split - single) / single) × 10000, computed with bigint then rounded.
-  const numerator = (splitOut - singleOut) * BigInt(10_000);
-  // Truncates toward zero — fine because negative improvements are filtered
-  // by the caller anyway.
-  const raw = Number(numerator / singleOut);
-  return raw;
+  return Number((splitOut - singleOut) * BigInt(10_000) / singleOut);
 }
 
-// ─── Memoised findBestPath ────────────────────────────────────────────────────
-//
-// Within one solve() call, the same (amount, tokenIn, tokenOut, maxSteps) tuple
-// may be queried by multiple candidate allocations.  Cache them so we never
-// make duplicate RPC calls.  The cache lives PER solve() — no state leaks
-// across invocations.
-
-class FindBestPathMemoiser {
-  private readonly cache = new Map<string, Promise<PathResult>>();
-  private queries = 0;
-
-  constructor(
-    private readonly provider: Provider,
-    private readonly chainConfig: ChainConfig,
-    private readonly tokenIn: string,
-    private readonly tokenOut: string,
-    private readonly maxSteps: number,
-    private readonly budget: number,
-  ) {}
-
-  async query(amount: bigint): Promise<PathResult | null> {
-    const key = amount.toString();
-    const cached = this.cache.get(key);
-    if (cached) return cached.catch(() => null);
-
-    if (this.queries >= this.budget) {
-      // Defends against fan-out.  Caller treats null as a query failure
-      // and drops the candidate.
-      return null;
+function combinations<T>(values: T[], size: number): T[][] {
+  const result: T[][] = [];
+  const walk = (start: number, selected: T[]) => {
+    if (selected.length === size) {
+      result.push([...selected]);
+      return;
     }
-    this.queries++;
-    const promise = findBestPath(
-      this.provider, this.chainConfig, amount, this.tokenIn, this.tokenOut, this.maxSteps,
-    );
-    this.cache.set(key, promise);
-    try { return await promise; } catch { return null; }
-  }
-
-  get queriesUsed(): number { return this.queries; }
+    for (let index = start; index <= values.length - (size - selected.length); index++) {
+      selected.push(values[index]);
+      walk(index + 1, selected);
+      selected.pop();
+    }
+  };
+  walk(0, []);
+  return result;
 }
 
-// ─── Public entry point ───────────────────────────────────────────────────────
+function allocationGrid(
+  parts: number,
+  stepBps: number,
+  minShareBps: number,
+): number[][] {
+  const result: number[][] = [];
+  const walk = (remaining: number, selected: number[]) => {
+    const slots = parts - selected.length;
+    if (slots === 1) {
+      if (remaining >= minShareBps && remaining % stepBps === 0) {
+        result.push([...selected, remaining]);
+      }
+      return;
+    }
+    const maximum = remaining - minShareBps * (slots - 1);
+    for (let share = minShareBps; share <= maximum; share += stepBps) {
+      selected.push(share);
+      walk(remaining - share, selected);
+      selected.pop();
+    }
+  };
+  walk(10_000, []);
+  return result;
+}
 
-/**
- * Find the best routing (single OR split) for the given trade.
- *
- * Always returns a viable SplitResult — when the solver decides single
- * beats every split candidate (or when no split is viable), the result is
- * a single-leg SplitResult equivalent to the pre-split flow.
- *
- * @param provider     ethers provider
- * @param chainConfig  chain config with routerAbi
- * @param amountIn     Gross user input.  When options.feeBps is set, path
- *                     quotes use post-fee amounts while returned legs retain
- *                     gross inputs for exact on-chain execution.
- * @param tokenIn      input token address (use NATIVE for native)
- * @param tokenOut     output token address
- * @param maxSteps     hops within ONE leg's path (1..4, default 3)
- * @param options      solver tuning knobs
- */
+function refinementGrid(shares: number[], minShareBps: number): number[][] {
+  const result = new Map<string, number[]>();
+  result.set(shares.join("/"), shares);
+  for (let from = 0; from < shares.length; from++) {
+    for (let to = 0; to < shares.length; to++) {
+      if (from === to || shares[from] - 100 < minShareBps) continue;
+      const next = [...shares];
+      next[from] -= 100;
+      next[to] += 100;
+      result.set(next.join("/"), next);
+    }
+  }
+  return [...result.values()];
+}
+
+function portfolioId(routes: SplitRouteCandidate[], shares: number[]): string {
+  return routes.map((route, index) => `${route.routeId}@${shares[index]}`).join("+");
+}
+
+function sortPortfolios(left: SplitPortfolio, right: SplitPortfolio): number {
+  const outputOrder = BigInt(right.economics.split.netMinimumOutput)
+    - BigInt(left.economics.split.netMinimumOutput);
+  if (outputOrder !== BigInt(0)) return outputOrder > BigInt(0) ? 1 : -1;
+  return left.portfolioId.localeCompare(right.portfolioId);
+}
+
+function safeRouteCandidates(
+  enumeration: SplitRouteEnumerationResult,
+  tokenIn: string,
+  tokenOut: string,
+  amountIn: bigint,
+  limit: number,
+): SplitRouteCandidate[] {
+  const unique = new Map<string, SplitRouteCandidate>();
+  for (const route of enumeration.routes) {
+    try {
+      const validated = validateSplitRoute(
+        {
+          amountIn,
+          expectedOut: route.expectedOut,
+          amounts: route.amounts,
+          path: route.path,
+          adapters: route.adapters,
+        },
+        tokenIn,
+        tokenOut,
+      );
+      if (validated.routeId !== route.routeId) continue;
+      unique.set(route.routeId, route);
+    } catch (error) {
+      if (!(error instanceof SplitSafetyError)) throw error;
+    }
+  }
+  return [...unique.values()].slice(0, limit);
+}
+
 export async function findBestSplitRouting(
   provider: Provider,
   chainConfig: ChainConfig,
@@ -230,140 +247,293 @@ export async function findBestSplitRouting(
   tokenOut: string,
   maxSteps = 3,
   options: SplitSolverOptions = {},
+  dependencies: SplitSolverDependencies = {},
 ): Promise<SplitResult> {
-  const maxSplits         = Math.max(2, Math.min(4, options.maxSplits ?? 3));
-  const minSavingsBps     = options.minSavingsBps     ?? 10;
-  const perLegGasWei      = options.perLegGasWei      ?? DEFAULT_PER_LEG_GAS_WEI;
-  const multicallOverhead = options.multicallOverheadWei ?? DEFAULT_MULTICALL_GAS_WEI;
-  const queryBudget       = options.maxQueryBudget    ?? 12;
-  const feeBps            = BigInt(options.feeBps ?? 0);
-
+  const maxSplits = Math.max(2, Math.min(4, options.maxSplits ?? 3));
+  const minSavingsBps = options.minSavingsBps ?? 10;
+  const minLegShareBps = options.minLegShareBps ?? 1000;
+  const maxRouteCandidates = options.maxRouteCandidates ?? 6;
+  const maxRankedPortfolios = options.maxRankedPortfolios ?? 8;
+  const maxAllocationQueries = options.maxAllocationQueries ?? 128;
+  const perLegGasUnits = options.perLegGasUnits ?? DEFAULT_PER_LEG_GAS_UNITS;
+  const multicallOverheadGasUnits = options.multicallOverheadGasUnits
+    ?? DEFAULT_MULTICALL_GAS_UNITS;
+  const slippageBps = options.slippageBps ?? 200;
+  const feeBps = BigInt(options.feeBps ?? 0);
   if (feeBps < BigInt(0) || feeBps >= BigInt(10_000)) {
     throw new Error(`splitSolver: feeBps must be between 0 and 9999, got ${feeBps}`);
   }
+  if (amountIn <= BigInt(0)) {
+    throw new Error("splitSolver: amountIn must be greater than zero");
+  }
+  if (!Number.isInteger(slippageBps) || slippageBps < 0 || slippageBps > 10_000) {
+    throw new Error(`splitSolver: slippageBps must be between 0 and 10000, got ${slippageBps}`);
+  }
+  if (perLegGasUnits <= 0n || multicallOverheadGasUnits <= 0n) {
+    throw new Error("splitSolver: split gas-unit estimates must be greater than zero");
+  }
 
   const toQuoteAmount = (grossAmount: bigint): bigint =>
-    feeBps === BigInt(0)
-      ? grossAmount
-      : applyProtocolFee(grossAmount, feeBps);
-
-  const memoiser = new FindBestPathMemoiser(
-    provider, chainConfig, tokenIn, tokenOut, maxSteps, queryBudget,
-  );
-
-  // ── 1. Baseline — quote single at full amount ──────────────────────────────
-  // ALWAYS queried.  If this fails we have nothing to return — propagate.
+    feeBps === BigInt(0) ? grossAmount : applyProtocolFee(grossAmount, feeBps);
   const singleQuoteAmount = toQuoteAmount(amountIn);
   if (singleQuoteAmount <= BigInt(0)) {
     throw new Error("splitSolver: amountIn is too small after protocol fee deduction");
   }
-  const singlePath = await memoiser.query(singleQuoteAmount);
-  if (!singlePath) {
-    throw new Error(
-      `splitSolver: single-route quote failed for ${tokenIn} → ${tokenOut} on ${chainConfig.name}`,
-    );
-  }
-  const singleOut = BigInt(singlePath.amounts[singlePath.amounts.length - 1]);
-  const singleGasWei = BigInt(singlePath.gasEstimate || "0");
 
-  // The single-route alternative — used as the return value when no split wins.
+  const customPipeline = dependencies.enumerateRoutes && dependencies.quoteRoute;
+  const reader = dependencies.reader
+    ?? (customPipeline
+      ? ({} as SplitRouteReader)
+      : createOnchainSplitRouteReader(provider, chainConfig));
+  const enumerateRoutes = dependencies.enumerateRoutes ?? enumerateSplitRoutes;
+  const quoteRoute = dependencies.quoteRoute ?? quoteSplitRouteAtAmount;
+  const enumeratorOptions: SplitRouteEnumeratorOptions = {
+    reader,
+    maxConcurrentQueries: options.maxConcurrentQueries,
+    maxAdapterQueries: options.maxAdapterQueries ?? options.maxQueryBudget ?? 256,
+    topAdaptersPerHop: options.topAdaptersPerHop,
+    maxRoutes: maxRouteCandidates,
+  };
+
+  let enumeration: SplitRouteEnumerationResult | undefined;
+  try {
+    enumeration = await enumerateRoutes(
+      provider,
+      chainConfig,
+      singleQuoteAmount,
+      tokenIn,
+      tokenOut,
+      maxSteps,
+      enumeratorOptions,
+    );
+  } catch {
+    // Registry discovery is optional for the existing single-route baseline.
+    enumeration = undefined;
+  }
+
+  const singlePath = await findBestPath(
+    provider,
+    chainConfig,
+    singleQuoteAmount,
+    tokenIn,
+    tokenOut,
+    maxSteps,
+    enumeration?.blockNumber,
+  );
+  const singleOut = BigInt(singlePath.amounts.at(-1) ?? "0");
+  const singleMinimumOut = singleOut * BigInt(10_000 - slippageBps) / 10_000n;
   const singleResult: SplitResult = {
     routing: "single",
     estimatedOut: singleOut.toString(),
     legs: [{
       shareBps: 10_000,
-      amountIn:    amountIn.toString(),
+      amountIn: amountIn.toString(),
       expectedOut: singleOut.toString(),
-      path:        singlePath,
+      path: singlePath,
     }],
     splitSavingsBps: 0,
-    gasEstimateWei: singleGasWei.toString(),
+    gasEstimateWei: "0",
     candidatesEvaluated: 1,
+    quoteBlock: enumeration?.blockNumber,
+  };
+  if (!enumeration) {
+    singleResult.selectionReason = "ROUTE_ENUMERATION_UNAVAILABLE";
+    return singleResult;
+  }
+
+  const routes = safeRouteCandidates(
+    enumeration,
+    tokenIn,
+    tokenOut,
+    singleQuoteAmount,
+    maxRouteCandidates,
+  );
+  if (routes.length < 2) {
+    singleResult.selectionReason = "NO_DISTINCT_ROUTES";
+    return singleResult;
+  }
+
+  let allocationQueries = 0;
+  let candidatesEvaluated = 1;
+  const quoteCache = new Map<string, Promise<PathResult | null>>();
+  const quote = (route: SplitRouteCandidate, quoteAmount: bigint) => {
+    const key = `${route.routeId}|${quoteAmount}`;
+    const cached = quoteCache.get(key);
+    if (cached) return cached;
+    if (allocationQueries >= maxAllocationQueries) return Promise.resolve(null);
+    allocationQueries++;
+    const pending = quoteRoute(
+      reader,
+      route,
+      quoteAmount,
+      enumeration!.blockNumber,
+    ).catch(() => null);
+    quoteCache.set(key, pending);
+    return pending;
   };
 
-  // ── 2. Try split candidates ─────────────────────────────────────────────────
-  let best:           SplitResult = singleResult;
-  let bestNetGain:    bigint      = BigInt(0);
-  let candidatesEval: number      = 1; // single counts as one
+  const portfolios = new Map<string, SplitPortfolio>();
+  const quoteGasCosts = dependencies.quoteGasCosts ?? quoteSplitGasCosts;
+  const gasQuoteCache = new Map<number, ReturnType<typeof quoteGasCosts>>();
+  let economicsUnavailable = false;
+  let netLosingPortfolio = false;
+  const gasQuoteFor = (splitCount: number) => {
+    const cached = gasQuoteCache.get(splitCount);
+    if (cached) return cached;
+    const splitGasUnits = multicallOverheadGasUnits
+      + perLegGasUnits * BigInt(splitCount);
+    const pending = quoteGasCosts({
+      provider,
+      chainConfig,
+      tokenOut,
+      singleGasUnits: BigInt(singlePath.gasEstimate || "0"),
+      splitGasUnits,
+      blockTag: enumeration!.blockNumber,
+      maxSteps,
+    });
+    gasQuoteCache.set(splitCount, pending);
+    return pending;
+  };
+  const evaluate = async (
+    selectedRoutes: SplitRouteCandidate[],
+    sharesBps: number[],
+  ): Promise<SplitPortfolio | null> => {
+    candidatesEvaluated++;
+    const grossAmounts = divideByBps(amountIn, sharesBps);
+    const quoteAmounts = grossAmounts.map(toQuoteAmount);
+    if (quoteAmounts.some((amount) => amount <= BigInt(0))) return null;
+    const paths = await Promise.all(selectedRoutes.map((route, index) =>
+      quote(route, quoteAmounts[index])));
+    if (paths.some((path) => path === null)) return null;
 
-  const allocations = candidatesUpTo(maxSplits);
-  for (const sharesBps of allocations) {
-    candidatesEval++;
-
-    // Allocate per-leg amounts.  Dust goes to last leg so the sum is exact.
-    const grossLegAmounts = divideByBps(amountIn, sharesBps);
-    const quoteLegAmounts = grossLegAmounts.map(toQuoteAmount);
-    if (quoteLegAmounts.some((amount) => amount <= BigInt(0))) continue;
-
-    // Query each leg in parallel — memoised, so duplicate (e.g. 50/50 has
-    // both legs at the same amount) costs only one RPC call.
-    const legPaths = await Promise.all(quoteLegAmounts.map((a) => memoiser.query(a)));
-
-    // Any leg that failed → drop this candidate.
-    if (legPaths.some((p) => p === null)) continue;
-
-    // Aggregate output + gas estimate across legs.
-    let aggregateOut = BigInt(0);
-    let aggregateGas = multicallOverhead;
-    const legs: SplitLeg[] = [];
-    for (let i = 0; i < legPaths.length; i++) {
-      const path = legPaths[i] as PathResult;
-      const out  = BigInt(path.amounts[path.amounts.length - 1]);
-      aggregateOut += out;
-      aggregateGas += perLegGasWei;
-      legs.push({
-        shareBps:    sharesBps[i],
-        amountIn:    grossLegAmounts[i].toString(),
-        expectedOut: out.toString(),
+    const legs: SplitLeg[] = selectedRoutes.map((route, index) => {
+      const path = paths[index] as PathResult;
+      return {
+        shareBps: sharesBps[index],
+        amountIn: grossAmounts[index].toString(),
+        expectedOut: path.amounts.at(-1) ?? "0",
         path,
+        routeId: route.routeId,
+        sourceIds: route.sourceIds,
+      };
+    });
+    try {
+      validateSplitPortfolio({
+        requestedAmountIn: amountIn,
+        tokenIn,
+        tokenOut,
+        legs: legs.map((leg) => ({
+          amountIn: leg.amountIn,
+          expectedOut: leg.expectedOut,
+          amounts: leg.path.amounts,
+          path: leg.path.path,
+          adapters: leg.path.adapters,
+        })),
       });
+    } catch (error) {
+      if (error instanceof SplitSafetyError) return null;
+      throw error;
     }
 
-    // Gas overhead beyond single.  When split's extra gas exceeds the output
-    // gain, split is materially WORSE for the user.
-    //
-    // NOTE: This compares wei-of-native vs. tokens-out.  The two aren't
-    // directly comparable in raw units; the caller (bridge VPS / UI) should
-    // perform the USD conversion using NativeUsdOracle + tokenOut price
-    // and re-validate.  At the SDK layer we use a conservative proxy: if
-    // aggregateOut <= singleOut, the split definitely loses regardless of
-    // gas conversion, so we can reject without an oracle.  When aggregate-
-    // Out > singleOut, we return the split AND surface the gas estimate
-    // so callers can finalise the decision with full price context.
-    //
-    // This is the right SDK-level scope: the solver finds the OPTIMAL
-    // allocation by output; the gas-vs-output USD comparison lives at the
-    // call site that has access to live USD prices.
-    if (aggregateOut <= singleOut) continue;
+    const estimatedOut = legs.reduce(
+      (sum, leg) => sum + BigInt(leg.expectedOut),
+      BigInt(0),
+    );
+    if (estimatedOut <= singleOut) return null;
+    const grossSavingsBps = bpsImprovement(estimatedOut, singleOut);
+    if (grossSavingsBps < minSavingsBps) return null;
+    const splitMinimumOut = legs.reduce(
+      (sum, leg) => sum
+        + BigInt(leg.expectedOut) * BigInt(10_000 - slippageBps) / 10_000n,
+      0n,
+    );
+    let economics: SplitEconomicsMetadata;
+    try {
+      economics = compareSplitEconomics({
+        gasQuote: await gasQuoteFor(legs.length),
+        singleGrossOutput: singleOut,
+        singleMinimumOutput: singleMinimumOut,
+        splitGrossOutput: estimatedOut,
+        splitMinimumOutput: splitMinimumOut,
+        minSavingsBps,
+      });
+    } catch (error) {
+      if (!(error instanceof SplitEconomicsError)) throw error;
+      economicsUnavailable = true;
+      return null;
+    }
+    if (!economics.beneficial) {
+      netLosingPortfolio = true;
+      return null;
+    }
+    const id = portfolioId(selectedRoutes, sharesBps);
+    const portfolio: SplitPortfolio = {
+      portfolioId: id,
+      estimatedOut: estimatedOut.toString(),
+      splitSavingsBps: economics.netSavingsBps,
+      gasEstimateWei: economics.split.gasCostWei,
+      economics,
+      legs,
+      routeIds: selectedRoutes.map((route) => route.routeId),
+    };
+    portfolios.set(id, portfolio);
+    return portfolio;
+  };
 
-    const grossGainAbs = aggregateOut - singleOut;
-    if (grossGainAbs > bestNetGain) {
-      const savingsBps = bpsImprovement(aggregateOut, singleOut);
-      if (savingsBps < minSavingsBps) continue;        // gain too small to bother
-
-      bestNetGain = grossGainAbs;
-      best = {
-        routing: "split",
-        estimatedOut:    aggregateOut.toString(),
-        legs,
-        splitSavingsBps: savingsBps,
-        gasEstimateWei:  aggregateGas.toString(),
-        candidatesEvaluated: 0, // populated below from outer counter
-      };
+  for (let splitCount = 2; splitCount <= Math.min(maxSplits, routes.length); splitCount++) {
+    const routeSets = combinations(routes, splitCount);
+    const stepBps = splitCount === 2 ? 500 : 1000;
+    const allocations = allocationGrid(splitCount, stepBps, minLegShareBps);
+    for (const routeSet of routeSets) {
+      for (const shares of allocations) await evaluate(routeSet, shares);
     }
   }
 
-  // Finalise the candidate count on whichever result we returned.
-  best.candidatesEvaluated = candidatesEval;
-  return best;
-}
+  const coarseTop = [...portfolios.values()].sort(sortPortfolios).slice(0, 3);
+  for (const portfolio of coarseTop) {
+    const routeMap = new Map(routes.map((route) => [route.routeId, route]));
+    const selectedRoutes = portfolio.routeIds.map((routeId) => routeMap.get(routeId));
+    if (selectedRoutes.some((route) => route === undefined)) continue;
+    for (const shares of refinementGrid(
+      portfolio.legs.map((leg) => leg.shareBps),
+      minLegShareBps,
+    )) {
+      await evaluate(selectedRoutes as SplitRouteCandidate[], shares);
+    }
+  }
 
-// ─── Re-exports for solver internals (unit tests) ────────────────────────────
+  const ranked = [...portfolios.values()]
+    .sort(sortPortfolios)
+    .slice(0, maxRankedPortfolios);
+  if (ranked.length === 0) {
+    singleResult.candidatesEvaluated = candidatesEvaluated;
+    singleResult.selectionReason = economicsUnavailable
+      ? "ECONOMICS_UNAVAILABLE"
+      : netLosingPortfolio
+        ? "SPLIT_NOT_BENEFICIAL_AFTER_GAS"
+        : "SPLIT_NOT_BENEFICIAL";
+    return singleResult;
+  }
+  const best = ranked[0];
+  return {
+    routing: "split",
+    estimatedOut: best.estimatedOut,
+    legs: best.legs,
+    splitSavingsBps: best.splitSavingsBps,
+    gasEstimateWei: best.gasEstimateWei,
+    candidatesEvaluated,
+    rankedPortfolios: ranked,
+    quoteBlock: enumeration.blockNumber,
+    economics: best.economics,
+  };
+}
 
 export const _internals = {
   divideByBps,
   bpsImprovement,
   candidatesUpTo,
+  allocationGrid,
+  refinementGrid,
   ALLOCATIONS_2,
   ALLOCATIONS_3,
   ALLOCATIONS_4,

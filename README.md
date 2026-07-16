@@ -342,7 +342,7 @@ Recommended agent response shape:
     "fee": "28",
     "quoteId": "a3f2c1d4-...",
     "validUntil": 1712345678000,
-    "sdkVersion": "2.2.0"
+    "sdkVersion": "2.3.0"
   },
   "calldata": {
     "to": "0x...",
@@ -594,15 +594,19 @@ const wagmiTx = toWagmiTransaction(prepared.calldata);
 
 ## Split Routing
 
-Split routing is available on every existing router object; there is no new
-factory or separate router type. This works with `createRouter()`,
-`createAffiliateRouter()`, `createRouters()`, and `getAllChainRouters()`.
+Split routing is additive to every existing router object; there is no separate
+factory or router type. The ordinary `swap()`, `prepareSwap()`, and
+`executeSwap()` methods are unchanged.
+
+`quoteSplitSwap()` is preview-only. It can show distinct route candidates and
+economics before approval, but it never returns calldata and never claims that
+the routes have been jointly executable from a wallet.
 
 ```javascript
 const { createRouter, CHAIN_IDS } = require("empx-swap-sdk");
 
-const router = createRouter(CHAIN_IDS.BASE, provider);
-const prepared = await router.splitSwap(
+const router = createRouter(CHAIN_IDS.ARBITRUM, provider);
+const preview = await router.quoteSplitSwap(
   amountIn,
   tokenIn,
   tokenOut,
@@ -616,21 +620,41 @@ const prepared = await router.splitSwap(
   }
 );
 
-console.log(prepared.routing); // "split" or "single"
-console.log(prepared.calldata); // { to, data, value }
+console.log(preview.routing);          // "split" or "single"
+console.log(preview.executable);       // false
+console.log(preview.validationStatus); // "not_validated"
+console.log(preview.splits);           // routeId/sourceIds when split
 ```
+
+This preview can return `"split"` for Base, Arbitrum, and Optimism, whose
+multicall deployments are enabled in the SDK registry. Other chains use the
+ordinary single-route result.
 
 | `routing` | Behavior |
 | --- | --- |
-| `"auto"` | Uses an atomic split only when deployed, compatible, and beneficial; otherwise returns the existing single-route result. This is the default. |
-| `"split"` | Requires a beneficial split; throws `SPLIT_UNAVAILABLE` or `SPLIT_NOT_BENEFICIAL` instead of falling back. |
+| `"auto"` | Returns an executable split only after every safety, economic, sender, allowance, freshness, full-call, and gas-estimation gate succeeds. Otherwise it returns the existing single route. This is the default. |
+| `"split"` | Requires a validated beneficial split and throws a structured split error instead of falling back. |
 | `"single"` | Calls the existing `router.swap()` flow unchanged. |
 
-When `prepared.routing === "split"`, ERC-20 approval must target the multicall
-router. For a single result, keep using the ordinary approval methods:
+### Approval-safe execution sequence
+
+Never prepare split calldata, wait for an approval transaction, and then reuse
+the pre-approval calldata. Current multicall contracts do not carry an on-chain
+deadline, so applications must reprepare after approval and revalidate
+immediately before submission.
 
 ```javascript
-if (prepared.routing === "split") {
+// 1. Preview only. This does not return executable calldata.
+const preview = await router.quoteSplitSwap(
+  amountIn,
+  tokenIn,
+  tokenOut,
+  recipient,
+  { routing: "auto", slippageBps: 200 }
+);
+
+// 2. If the preview found a split, approve the multicall target first.
+if (preview.routing === "split") {
   const allowance = await router.checkSplitAllowance(
     tokenIn,
     signer.address,
@@ -643,7 +667,25 @@ if (prepared.routing === "split") {
     });
     await (await signer.sendTransaction(approval)).wait();
   }
+}
+
+// 3. Re-enumerate and prepare from post-approval state. A sender is mandatory
+// for executable split output.
+let prepared = await router.splitSwap(
+  amountIn,
+  tokenIn,
+  tokenOut,
+  recipient,
+  { routing: "auto", slippageBps: 200, sender: signer.address }
+);
+
+if (prepared.routing === "split") {
+  // 4. Repeat full-batch call and gas validation immediately before sending.
+  await router.validateSplitSwap(prepared, signer.address);
+  const receipt = await (await signer.sendTransaction(prepared.calldata)).wait();
+  console.log(receipt.hash);
 } else {
+  // Auto fallback uses the ordinary router and therefore its ordinary spender.
   const allowance = await router.checkAllowance(tokenIn, signer.address, amountIn);
   if (!allowance.approved) {
     const approval = router.getApprovalCalldataForAmount(tokenIn, {
@@ -651,15 +693,23 @@ if (prepared.routing === "split") {
       amount: amountIn,
     });
     await (await signer.sendTransaction(approval)).wait();
-  }
-}
 
-const receipt = await (await signer.sendTransaction(prepared.calldata)).wait();
+    // Reprepare after the ordinary approval as well.
+    prepared = {
+      ...(await router.swap(amountIn, tokenIn, tokenOut, recipient, 3, 200)),
+      routing: "single",
+    };
+  }
+  const receipt = await (await signer.sendTransaction(prepared.calldata)).wait();
+  console.log(receipt.hash);
+}
 ```
 
-Agent and calldata-only integrations should return `prepared.calldata` and the
-`prepared.routing` discriminator to the wallet/execution layer instead of
-sending the transaction inside the agent.
+Calling executable `splitSwap()` without `sender` is intentionally fail-closed:
+on an enabled chain, `auto` returns the ordinary single route and forced
+`split` throws `SPLIT_VALIDATION_REQUIRED`. Agent and calldata-only integrations
+may return a validated prepared result to their wallet layer, but the wallet
+layer must call `validateSplitSwap()` again immediately before submission.
 
 Batch factories need no special handling:
 
@@ -671,11 +721,12 @@ const prepared = await routers[CHAIN_IDS.ARBITRUM].splitSwap(
   amountIn,
   tokenIn,
   tokenOut,
-  recipient
+  recipient,
+  { routing: "auto", sender: signer.address }
 );
 ```
 
-Current multicall deployments:
+Enabled multicall deployments:
 
 | Chain | Chain ID | Multicall router |
 | --- | ---: | --- |
@@ -683,15 +734,16 @@ Current multicall deployments:
 | Arbitrum | 42161 | `0xFCc2Dd827E5E398a3288f31f7fF2e4124199001a` |
 | Optimism | 10 | `0xe5E108A8ADF9cB5fb1CF1642C2E1E1980CA1A2BC` |
 
-The current deployments are treated as V1. They support the standard
-ERC-20-to-ERC-20 split path; native-input and native-output requests fall back
-in `auto` mode and are rejected in forced `split` mode.
+`isSplitAvailable()` reports whether the selected chain has a configured
+multicall deployment. The enabled deployments use V1 for standard
+ERC-20-to-ERC-20 `multiSwap(...)`. Native-input and native-output splits remain
+unsupported and use the ordinary single route in `auto` mode.
 
 `createAffiliateRouter()` and `createRouter(..., { integratorId })` also expose
-`splitSwap()`. On the current V1 multicall routers, `auto` returns the existing
+`splitSwap()`. On a V1 multicall router, `auto` returns the existing
 integrator-aware single route because V1 cannot carry `integratorId`. A future
-router can be activated by replacing only `MULTICALL_ROUTER_ADDRESS`, provided
-it retains `multiSwap(...)` and implements both exact V2 signatures:
+V2 address must pass the same chain-specific execution gates and implement both
+exact signatures:
 
 ```solidity
 function multicallVersion() external pure returns (uint256); // returns 2
@@ -703,6 +755,15 @@ point automatically, propagates RPC detection failures, and rejects unknown
 versions. Advanced consumers can still import `findBestSplitRouting()`,
 `buildSplitMultiSwapCalldata()`, and
 `buildSplitMultiSwapWithIntegratorCalldata()` directly.
+
+### Route identity and shared liquidity
+
+A split leg is identified by its complete normalized token path and adapter
+sequence. Repeating `findBestPath()` at smaller amounts is not route
+enumeration. Adapter addresses may also hide internal pool selection, so
+different adapters are not automatically claimed as different pools. The SDK
+rejects token cycles, duplicate route IDs, and known source overlap, then relies
+on sender-aware full-batch simulation to catch hidden shared-liquidity effects.
 
 ## Full Example: Execute With ethers.js
 

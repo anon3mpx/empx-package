@@ -7,7 +7,20 @@
 // framework dependency) so this file works in any CI/local setup.
 
 import type { ChainConfig, PathResult } from "../types.js";
-import { findBestSplitRouting, _internals } from "./splitSolver.js";
+import {
+  ARBITRUM_SPLIT_SWAP_FAILURE,
+  ARBITRUM_SPLIT_SWAP_FAILURE_PATH,
+} from "../tests/fixtures/arbitrumSplitSwapFailure.js";
+import type {
+  SplitRouteCandidate,
+  SplitRouteEnumerationResult,
+  SplitRouteReader,
+} from "./splitRouteEnumerator.js";
+import {
+  findBestSplitRouting,
+  _internals,
+  type SplitSolverDependencies,
+} from "./splitSolver.js";
 
 // ─── Test harness ─────────────────────────────────────────────────────────────
 
@@ -145,6 +158,7 @@ import { ethers } from "ethers";
 interface StubResponse {
   amountOut: bigint;
   path: string[];
+  adapters?: string[];
   gasEstimate: bigint;
 }
 
@@ -152,6 +166,8 @@ interface StubResponse {
  *  decoded amountIn argument.  Lets us simulate "smaller amount → different
  *  path" behaviour for split-quality testing. */
 class StubProvider {
+  findBestCalls = 0;
+
   constructor(
     private readonly responses: Map<string, StubResponse>,
     private readonly resolveResponse?: (amountIn: bigint) => StubResponse,
@@ -159,21 +175,25 @@ class StubProvider {
 
   // ethers.Provider surface — only the methods findBestPath actually calls.
   async call(tx: { to: string; data: string }): Promise<string> {
+    this.findBestCalls++;
     // Decode the amountIn from the call data.  findBestPath function selector
     // is the first 4 bytes; we skip and extract uint256 amountIn at offset 4.
     const amountIn = "0x" + tx.data.slice(10, 74);
     const key = BigInt(amountIn).toString();
     const r = this.responses.get(key) ?? this.resolveResponse?.(BigInt(key));
     if (!r) throw new Error(`StubProvider has no response for amountIn=${key}`);
+    const defaultAdapter = `0x${BigInt(key).toString(16).padStart(40, "0")}`;
+    const amounts = r.path.map((_, index) =>
+      index === 0 ? BigInt(amountIn) : r.amountOut);
     // Encode as the on-chain findBestPath return shape:
     //   (uint256[] amounts, address[] path, address[] adapters, uint256 gasEstimate)
     const coder = ethers.AbiCoder.defaultAbiCoder();
     return coder.encode(
       ["uint256[]", "address[]", "address[]", "uint256"],
       [
-        [amountIn, r.amountOut],
+        amounts,
         r.path,
-        new Array(r.path.length - 1).fill("0x" + "11".repeat(20)),
+        r.adapters ?? new Array(r.path.length - 1).fill(defaultAdapter),
         r.gasEstimate,
       ],
     );
@@ -183,6 +203,15 @@ class StubProvider {
   async resolveName(name: string) { return name; }
   destroy() { /* no-op */ }
   async getBlockNumber() { return 1; }
+
+  responseFor(amountIn: bigint): StubResponse {
+    const response = this.responses.get(amountIn.toString())
+      ?? this.resolveResponse?.(amountIn);
+    if (!response) {
+      throw new Error(`StubProvider has no response for amountIn=${amountIn}`);
+    }
+    return response;
+  }
 }
 
 const STUB_CHAIN_CONFIG: ChainConfig = {
@@ -214,6 +243,148 @@ const STUB_CHAIN_CONFIG: ChainConfig = {
 
 const TOKEN_IN  = "0x" + "01".repeat(20);
 const TOKEN_OUT = "0x" + "02".repeat(20);
+const ROUTE_ADAPTERS = [
+  "0x" + "21".repeat(20),
+  "0x" + "22".repeat(20),
+  "0x" + "23".repeat(20),
+  "0x" + "24".repeat(20),
+];
+
+function directRoute(index: number): SplitRouteCandidate {
+  const adapter = ROUTE_ADAPTERS[index];
+  return {
+    routeId: `${TOKEN_IN}>${TOKEN_OUT}|${adapter}`,
+    path: [TOKEN_IN, TOKEN_OUT],
+    adapters: [adapter],
+    amounts: ["1000", "900"],
+    sourceIds: [`${adapter}|${TOKEN_IN}:${TOKEN_OUT}`],
+    expectedOut: "900",
+    hops: [{
+      adapter,
+      adapterIndex: index,
+      tokenIn: TOKEN_IN,
+      tokenOut: TOKEN_OUT,
+      amountIn: "1000",
+      amountOut: "900",
+      sourceId: `${adapter}|${TOKEN_IN}:${TOKEN_OUT}`,
+    }],
+  };
+}
+
+function makeDependencies(
+  provider: StubProvider,
+  routes: SplitRouteCandidate[] = [directRoute(0), directRoute(1), directRoute(2)],
+): SplitSolverDependencies {
+  const enumeration: SplitRouteEnumerationResult = {
+    blockNumber: 1,
+    registry: {
+      blockNumber: 1,
+      adapters: ROUTE_ADAPTERS,
+      trustedTokens: [],
+      drift: {
+        configuredAdaptersMissingOnchain: [],
+        onchainAdaptersMissingConfig: [],
+        configuredTrustedTokensMissingOnchain: [],
+        onchainTrustedTokensMissingConfig: [],
+      },
+    },
+    routes,
+    diagnostics: {
+      adapterQueries: 0,
+      adapterFailures: 0,
+      zeroQuotes: 0,
+      queryBudgetExhausted: false,
+      routesBeforeLimit: routes.length,
+    },
+  };
+  return {
+    enumerateRoutes: async () => enumeration,
+    quoteRoute: async (
+      _reader: SplitRouteReader,
+      route: SplitRouteCandidate,
+      amountIn: bigint,
+    ) => {
+      const response = provider.responseFor(amountIn);
+      return {
+        amounts: [amountIn.toString(), response.amountOut.toString()],
+        path: route.path,
+        adapters: route.adapters,
+        gasEstimate: response.gasEstimate.toString(),
+      };
+    },
+    quoteGasCosts: async (input: { singleGasUnits: bigint; splitGasUnits: bigint }) => ({
+      gasPriceWei: "1",
+      singleGasUnits: input.singleGasUnits.toString(),
+      splitGasUnits: input.splitGasUnits.toString(),
+      singleGasCostWei: "0",
+      splitGasCostWei: "0",
+      singleGasCostTokenOut: "0",
+      splitGasCostTokenOut: "0",
+    }),
+  } as unknown as SplitSolverDependencies;
+}
+
+function withGasCosts(
+  dependencies: SplitSolverDependencies,
+  singleGasCostTokenOut: bigint,
+  splitGasCostTokenOut: bigint,
+): SplitSolverDependencies {
+  return {
+    ...dependencies,
+    quoteGasCosts: async (input: { singleGasUnits: bigint; splitGasUnits: bigint }) => ({
+      gasPriceWei: "1",
+      singleGasUnits: input.singleGasUnits.toString(),
+      splitGasUnits: input.splitGasUnits.toString(),
+      singleGasCostWei: singleGasCostTokenOut.toString(),
+      splitGasCostWei: splitGasCostTokenOut.toString(),
+      singleGasCostTokenOut: singleGasCostTokenOut.toString(),
+      splitGasCostTokenOut: splitGasCostTokenOut.toString(),
+    }),
+  } as unknown as SplitSolverDependencies;
+}
+
+asyncTest("captured cyclic duplicate route cannot be returned as a split", async () => {
+  const provider = new StubProvider(new Map(), (amountIn) => ({
+    amountOut: amountIn === BigInt(ARBITRUM_SPLIT_SWAP_FAILURE.amountIn)
+      ? BigInt(500_000)
+      : amountIn * BigInt(2),
+    path: [...ARBITRUM_SPLIT_SWAP_FAILURE_PATH],
+    adapters: [...ARBITRUM_SPLIT_SWAP_FAILURE.adapterSequence],
+    gasEstimate: BigInt(120_000),
+  }));
+  const cyclicRoute: SplitRouteCandidate = {
+    routeId: "captured-cyclic-route",
+    path: [...ARBITRUM_SPLIT_SWAP_FAILURE_PATH],
+    adapters: [...ARBITRUM_SPLIT_SWAP_FAILURE.adapterSequence],
+    amounts: ["1", "1", "1", "1"],
+    sourceIds: [],
+    expectedOut: "1",
+    hops: ARBITRUM_SPLIT_SWAP_FAILURE.adapterSequence.map((adapter, index) => ({
+      adapter,
+      adapterIndex: index,
+      tokenIn: ARBITRUM_SPLIT_SWAP_FAILURE_PATH[index],
+      tokenOut: ARBITRUM_SPLIT_SWAP_FAILURE_PATH[index + 1],
+      amountIn: "1",
+      amountOut: "1",
+      sourceId: `captured-${index}`,
+    })),
+  };
+
+  const result = await findBestSplitRouting(
+    provider as unknown as ethers.Provider,
+    STUB_CHAIN_CONFIG,
+    BigInt(ARBITRUM_SPLIT_SWAP_FAILURE.amountIn),
+    ARBITRUM_SPLIT_SWAP_FAILURE.tokenIn,
+    ARBITRUM_SPLIT_SWAP_FAILURE.tokenOut,
+    3,
+    { maxSplits: 3, minSavingsBps: 0 },
+    makeDependencies(provider, [cyclicRoute, { ...cyclicRoute }]),
+  );
+
+  if (result.routing !== "single") {
+    throw new Error(`unsafe captured route returned ${result.routing}`);
+  }
+});
 
 asyncTest("split picked when 60/40 beats single by > minSavingsBps", async () => {
   // Single quote for 1000 → 900 (10% slippage).
@@ -230,8 +401,17 @@ asyncTest("split picked when 60/40 beats single by > minSavingsBps", async () =>
     [BigInt(800).toString(),  { amountOut: BigInt(720), path: [TOKEN_IN, TOKEN_OUT], gasEstimate: BigInt(120_000) }],
     [BigInt(200).toString(),  { amountOut: BigInt(184), path: [TOKEN_IN, TOKEN_OUT], gasEstimate: BigInt(120_000) }],
   ]);
-  const provider = new StubProvider(responses) as unknown as ethers.Provider;
-  const result = await findBestSplitRouting(provider, STUB_CHAIN_CONFIG, BigInt(1000), TOKEN_IN, TOKEN_OUT, 1, { maxSplits: 2 });
+  const provider = new StubProvider(responses);
+  const result = await findBestSplitRouting(
+    provider as unknown as ethers.Provider,
+    STUB_CHAIN_CONFIG,
+    BigInt(1000),
+    TOKEN_IN,
+    TOKEN_OUT,
+    1,
+    { maxSplits: 2 },
+    makeDependencies(provider),
+  );
 
   if (result.routing !== "split") throw new Error(`expected split, got ${result.routing}`);
   if (BigInt(result.estimatedOut) < BigInt(901)) {
@@ -241,6 +421,45 @@ asyncTest("split picked when 60/40 beats single by > minSavingsBps", async () =>
     throw new Error(`savingsBps=${result.splitSavingsBps} below floor`);
   }
   if (result.legs.length !== 2) throw new Error(`expected 2 legs, got ${result.legs.length}`);
+  if (!result.rankedPortfolios || result.rankedPortfolios.length === 0) {
+    throw new Error("expected ranked portfolios for joint validation");
+  }
+  const economics = (result as typeof result & {
+    economics?: { beneficial: boolean; split: { gasUnits: string } };
+  }).economics;
+  if (!economics?.beneficial) {
+    throw new Error("expected selected split to expose beneficial net economics");
+  }
+  assertEqual(economics.split.gasUnits, "350000", "two-leg split gas units");
+  assertEqual(provider.findBestCalls, 1, "findBestPath full-size baseline calls");
+});
+
+asyncTest("gross-output winner falls back to single when it loses after gas", async () => {
+  const responses = new Map<string, StubResponse>([
+    ["1000", { amountOut: 1000n, path: [TOKEN_IN, TOKEN_OUT], gasEstimate: 100n }],
+    ["500", { amountOut: 525n, path: [TOKEN_IN, TOKEN_OUT], gasEstimate: 100n }],
+    ["600", { amountOut: 630n, path: [TOKEN_IN, TOKEN_OUT], gasEstimate: 100n }],
+    ["400", { amountOut: 420n, path: [TOKEN_IN, TOKEN_OUT], gasEstimate: 100n }],
+    ["700", { amountOut: 735n, path: [TOKEN_IN, TOKEN_OUT], gasEstimate: 100n }],
+    ["300", { amountOut: 315n, path: [TOKEN_IN, TOKEN_OUT], gasEstimate: 100n }],
+    ["800", { amountOut: 840n, path: [TOKEN_IN, TOKEN_OUT], gasEstimate: 100n }],
+    ["200", { amountOut: 210n, path: [TOKEN_IN, TOKEN_OUT], gasEstimate: 100n }],
+  ]);
+  const provider = new StubProvider(responses);
+  const result = await findBestSplitRouting(
+    provider as unknown as ethers.Provider,
+    STUB_CHAIN_CONFIG,
+    1000n,
+    TOKEN_IN,
+    TOKEN_OUT,
+    1,
+    { maxSplits: 2, minSavingsBps: 0, slippageBps: 0 },
+    withGasCosts(makeDependencies(provider), 0n, 100n),
+  );
+
+  assertEqual(result.routing, "single", "net-losing split must not be selected");
+  const reason = (result as typeof result & { selectionReason?: string }).selectionReason;
+  assertEqual(reason, "SPLIT_NOT_BENEFICIAL_AFTER_GAS", "economic fallback reason");
 });
 
 asyncTest("single picked when splits provide negligible gain", async () => {
@@ -256,8 +475,17 @@ asyncTest("single picked when splits provide negligible gain", async () => {
     [BigInt(800).toString(),  { amountOut: BigInt(800),  path: [TOKEN_IN, TOKEN_OUT], gasEstimate: BigInt(120_000) }],
     [BigInt(200).toString(),  { amountOut: BigInt(200),  path: [TOKEN_IN, TOKEN_OUT], gasEstimate: BigInt(120_000) }],
   ]);
-  const provider = new StubProvider(responses) as unknown as ethers.Provider;
-  const result = await findBestSplitRouting(provider, STUB_CHAIN_CONFIG, BigInt(1000), TOKEN_IN, TOKEN_OUT, 1, { maxSplits: 2 });
+  const provider = new StubProvider(responses);
+  const result = await findBestSplitRouting(
+    provider as unknown as ethers.Provider,
+    STUB_CHAIN_CONFIG,
+    BigInt(1000),
+    TOKEN_IN,
+    TOKEN_OUT,
+    1,
+    { maxSplits: 2 },
+    makeDependencies(provider),
+  );
 
   if (result.routing !== "single") throw new Error(`expected single (no gain), got ${result.routing}`);
   if (result.legs.length !== 1) throw new Error(`expected 1 leg, got ${result.legs.length}`);
@@ -276,8 +504,17 @@ asyncTest("single also picked when split would lose (negative gain)", async () =
     [BigInt(800).toString(),  { amountOut: BigInt(720),  path: [TOKEN_IN, TOKEN_OUT], gasEstimate: BigInt(120_000) }],
     [BigInt(200).toString(),  { amountOut: BigInt(180),  path: [TOKEN_IN, TOKEN_OUT], gasEstimate: BigInt(120_000) }],
   ]);
-  const provider = new StubProvider(responses) as unknown as ethers.Provider;
-  const result = await findBestSplitRouting(provider, STUB_CHAIN_CONFIG, BigInt(1000), TOKEN_IN, TOKEN_OUT, 1, { maxSplits: 2 });
+  const provider = new StubProvider(responses);
+  const result = await findBestSplitRouting(
+    provider as unknown as ethers.Provider,
+    STUB_CHAIN_CONFIG,
+    BigInt(1000),
+    TOKEN_IN,
+    TOKEN_OUT,
+    1,
+    { maxSplits: 2 },
+    makeDependencies(provider),
+  );
 
   if (result.routing !== "single") throw new Error(`expected single (split worse), got ${result.routing}`);
 });
@@ -295,10 +532,24 @@ asyncTest("solver picks BEST among multiple winning splits", async () => {
     [BigInt(800).toString(),  { amountOut: BigInt(800),  path: [TOKEN_IN, TOKEN_OUT], gasEstimate: BigInt(120_000) }],
     [BigInt(200).toString(),  { amountOut: BigInt(200),  path: [TOKEN_IN, TOKEN_OUT], gasEstimate: BigInt(120_000) }],
   ]);
-  const provider = new StubProvider(responses) as unknown as ethers.Provider;
-  const result = await findBestSplitRouting(provider, STUB_CHAIN_CONFIG, BigInt(1000), TOKEN_IN, TOKEN_OUT, 1, { maxSplits: 2 });
+  const provider = new StubProvider(responses);
+  const result = await findBestSplitRouting(
+    provider as unknown as ethers.Provider,
+    STUB_CHAIN_CONFIG,
+    BigInt(1000),
+    TOKEN_IN,
+    TOKEN_OUT,
+    1,
+    { maxSplits: 2 },
+    makeDependencies(provider),
+  );
 
   if (result.routing !== "split") throw new Error(`expected split, got ${result.routing}`);
+  if (result.gasEstimateWei !== result.economics?.split.gasCostWei) {
+    throw new Error(
+      `gasEstimateWei must contain wei cost, got ${result.gasEstimateWei}`,
+    );
+  }
   if (BigInt(result.estimatedOut) !== BigInt(1050)) {
     throw new Error(`expected 60/40 split with total=1050, got ${result.estimatedOut}`);
   }
@@ -321,8 +572,17 @@ asyncTest("solver respects maxSplits cap (3 not picked when maxSplits=2)", async
     [BigInt(800).toString(),  { amountOut: BigInt(720),  path: [TOKEN_IN, TOKEN_OUT], gasEstimate: BigInt(120_000) }],
     [BigInt(200).toString(),  { amountOut: BigInt(190),  path: [TOKEN_IN, TOKEN_OUT], gasEstimate: BigInt(120_000) }],
   ]);
-  const provider = new StubProvider(responses) as unknown as ethers.Provider;
-  const result = await findBestSplitRouting(provider, STUB_CHAIN_CONFIG, BigInt(1000), TOKEN_IN, TOKEN_OUT, 1, { maxSplits: 2 });
+  const provider = new StubProvider(responses);
+  const result = await findBestSplitRouting(
+    provider as unknown as ethers.Provider,
+    STUB_CHAIN_CONFIG,
+    BigInt(1000),
+    TOKEN_IN,
+    TOKEN_OUT,
+    1,
+    { maxSplits: 2 },
+    makeDependencies(provider),
+  );
 
   if (result.legs.length > 2) {
     throw new Error(`expected ≤2 legs (maxSplits=2), got ${result.legs.length}`);
@@ -338,16 +598,17 @@ asyncTest("fee-aware solver quotes net amounts and returns gross split inputs", 
       path: [TOKEN_IN, TOKEN_OUT],
       gasEstimate: BigInt(120_000),
     };
-  }) as unknown as ethers.Provider;
+  });
 
   const result = await findBestSplitRouting(
-    provider,
+    provider as unknown as ethers.Provider,
     STUB_CHAIN_CONFIG,
     BigInt(10_000),
     TOKEN_IN,
     TOKEN_OUT,
     1,
     { maxSplits: 2, feeBps: 100 },
+    makeDependencies(provider),
   );
 
   if (!queried.includes("9900")) {
