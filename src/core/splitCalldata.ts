@@ -317,7 +317,7 @@ export function buildSplitAggregateTradeInfo(
   feeBps: string | number | bigint,
   totalAmountIn: string | bigint,
   sdkVersion: string,
-  quoteTtlMs = 30_000,
+  quoteTtlMs = 60_000,
   options: SplitTradeInfoOptions = {},
 ): TradeInfo {
   if (split.legs.length === 0) {

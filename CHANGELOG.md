@@ -22,6 +22,10 @@ All notable changes to this SDK are documented here. Format follows
 - **One coordinated release** — all split safety and genuine route-enumeration changes ship as 2.3.0; there is no interim 2.2.1 release.
 - **Fail-closed executable preparation** — `splitSwap()` returns executable split calldata only when a valid `sender` and every structural, economic, freshness, allowance, call, and gas gate succeed. `auto` otherwise preserves the ordinary single-route fallback.
 - **Chain capability gate** — executable split preparation requires `SPLIT_EXECUTION_ENABLED: true`; the configured Base, Arbitrum, and Optimism multicall deployments are enabled for 2.3.0.
+- **Verified split-adapter allowlists** — split discovery queries only the handpicked adapters configured for each enabled chain, with default discovery budgets reduced to 40 calls on Arbitrum/Optimism and 48 on Base.
+- **Deterministic fast split search** — queries direct routes first, expands through at most one of two prioritized bridge tokens only when necessary, evaluates reusable `50/50`, `60/40`, and `40/60` allocations with bounded concurrency, and caps default allocation re-quotes at 24.
+- **Bounded automatic fallback** — high-level split search has a 10-second wall-clock budget independent of the 60-second quote validity window. `auto` returns the ordinary single route on timeout or solver failure; forced split reports an explicit `SPLIT_SEARCH_TIMEOUT`.
+- **Best-effort forced previews** — `quoteSplitSwap(..., { routing: "split" })` can expose the highest-output structurally valid split even when its economics are not beneficial. Executable split preparation remains beneficial-only and fully validated.
 - **Post-approval freshness** — integrations must call `quoteSplitSwap()`, approve when needed, call `splitSwap(..., { sender })` again after approval, then call `validateSplitSwap()` immediately before submission.
 - **Actual-gas profitability** — a portfolio that looked beneficial during discovery is discarded if full-batch `estimateGas` makes it lose against the single route.
 

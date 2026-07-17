@@ -67,6 +67,8 @@ export interface ValidatePreparedSplitContext {
   validateSplit?: typeof validateSplitExecution;
 }
 
+const DEFAULT_SPLIT_SEARCH_TIMEOUT_MS = 10_000;
+
 function asSingle(result: SwapResult): SplitSwapResult {
   return { ...result, routing: "single" };
 }
@@ -125,6 +127,44 @@ function validateSplitOptions(options: SplitSwapOptions | undefined): void {
       false,
       { minSavingsBps: options.minSavingsBps },
     );
+  }
+
+  if (
+    options?.splitSearchTimeoutMs !== undefined
+    && (
+      !Number.isInteger(options.splitSearchTimeoutMs)
+      || options.splitSearchTimeoutMs < 1
+      || options.splitSearchTimeoutMs > 60_000
+    )
+  ) {
+    throw new EmpxError(
+      ERROR_CODES.INVALID_INPUT,
+      `splitSearchTimeoutMs must be an integer between 1 and 60000, got: ${options.splitSearchTimeoutMs}`,
+      false,
+      { splitSearchTimeoutMs: options.splitSearchTimeoutMs },
+    );
+  }
+}
+
+async function withSplitSearchTimeout(
+  search: Promise<SplitResult>,
+  timeoutMs: number,
+): Promise<SplitResult> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<SplitResult>((_resolve, reject) => {
+    timeout = setTimeout(() => {
+      reject(new EmpxError(
+        ERROR_CODES.SPLIT_UNAVAILABLE,
+        `Split route search timed out after ${timeoutMs}ms`,
+        true,
+        { reason: "SPLIT_SEARCH_TIMEOUT", timeoutMs },
+      ));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([search, timedOut]);
+  } finally {
+    if (timeout !== undefined) clearTimeout(timeout);
   }
 }
 
@@ -223,20 +263,32 @@ export async function prepareSplitQuote(
   }
 
   const findSplit = context.findSplit ?? findBestSplitRouting;
-  const split = await findSplit(
-    context.provider,
-    context.chainConfig,
-    BigInt(input.amountIn),
-    input.tokenIn,
-    input.tokenOut,
-    maxSteps,
-    {
-      maxSplits: input.options?.maxSplits ?? 3,
-      minSavingsBps: input.options?.minSavingsBps ?? 10,
-      slippageBps,
-      feeBps: context.feeBps,
-    },
-  );
+  let split: SplitResult;
+  try {
+    split = await withSplitSearchTimeout(
+      findSplit(
+        context.provider,
+        context.chainConfig,
+        BigInt(input.amountIn),
+        input.tokenIn,
+        input.tokenOut,
+        maxSteps,
+        {
+          maxSplits: input.options?.maxSplits ?? 3,
+          minSavingsBps: input.options?.minSavingsBps ?? 10,
+          selectionPolicy: routing === "split" ? "best-effort" : "beneficial",
+          slippageBps,
+          feeBps: context.feeBps,
+        },
+      ),
+      input.options?.splitSearchTimeoutMs ?? DEFAULT_SPLIT_SEARCH_TIMEOUT_MS,
+    );
+  } catch (error) {
+    if (routing === "auto") {
+      return asQuoteOnly(await context.singleFallback());
+    }
+    throw error;
+  }
   if (split.routing === "single") {
     if (routing === "auto") {
       return asQuoteOnly(await context.singleFallback(split));
@@ -308,7 +360,7 @@ export async function prepareSplitQuote(
     context.feeBps,
     input.amountIn,
     context.sdkVersion,
-    30_000,
+    60_000,
     {
       slippageBps,
       affiliateFeeBps: context.affiliateFeeBps,
@@ -432,20 +484,32 @@ export async function prepareSplitSwap(
   }
 
   const findSplit = context.findSplit ?? findBestSplitRouting;
-  const split: SplitResult = await findSplit(
-    context.provider,
-    context.chainConfig,
-    BigInt(input.amountIn),
-    input.tokenIn,
-    input.tokenOut,
-    maxSteps,
-    {
-      maxSplits: input.options?.maxSplits ?? 3,
-      minSavingsBps: input.options?.minSavingsBps ?? 10,
-      slippageBps,
-      feeBps: context.feeBps,
-    },
-  );
+  let split: SplitResult;
+  try {
+    split = await withSplitSearchTimeout(
+      findSplit(
+        context.provider,
+        context.chainConfig,
+        BigInt(input.amountIn),
+        input.tokenIn,
+        input.tokenOut,
+        maxSteps,
+        {
+          maxSplits: input.options?.maxSplits ?? 3,
+          minSavingsBps: input.options?.minSavingsBps ?? 10,
+          selectionPolicy: "beneficial",
+          slippageBps,
+          feeBps: context.feeBps,
+        },
+      ),
+      input.options?.splitSearchTimeoutMs ?? DEFAULT_SPLIT_SEARCH_TIMEOUT_MS,
+    );
+  } catch (error) {
+    if (routing === "auto") {
+      return asSingle(await context.singleFallback());
+    }
+    throw error;
+  }
 
   if (split.routing === "single") {
     if (routing === "auto") {
@@ -565,7 +629,7 @@ export async function prepareSplitSwap(
       context.feeBps,
       input.amountIn,
       context.sdkVersion,
-      30_000,
+      60_000,
       {
         slippageBps,
         affiliateFeeBps: context.affiliateFeeBps,

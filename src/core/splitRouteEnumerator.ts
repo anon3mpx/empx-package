@@ -28,6 +28,8 @@ export interface SplitRegistrySnapshot {
   blockNumber: number;
   adapters: string[];
   trustedTokens: string[];
+  /** Whether the complete registry or only configured split indexes were read. */
+  validationScope?: "full" | "split-allowlist";
   drift: RegistryDrift;
 }
 
@@ -68,6 +70,8 @@ export interface SplitRouteEnumerationResult {
 
 export interface SplitRouteEnumeratorOptions {
   reader?: SplitRouteReader;
+  /** Reuse a caller-pinned block instead of reading another latest block. */
+  blockNumber?: number;
   maxConcurrentQueries?: number;
   maxAdapterQueries?: number;
   topAdaptersPerHop?: number;
@@ -230,7 +234,65 @@ async function readRegistry(
   reader: SplitRouteReader,
   chainConfig: ChainConfig,
   blockNumber: number,
+  maxConcurrentQueries: number,
 ): Promise<SplitRegistrySnapshot> {
+  const configuredAdapters = uniqueAddresses(chainConfig.ADAPTERS ?? [], "configuredAdapters");
+  const configuredTrustedTokens = uniqueAddresses(
+    chainConfig.TRUSTED_TOKENS ?? [],
+    "configuredTrustedTokens",
+  );
+  const configuredSplitAdapters = chainConfig.SPLIT_ADAPTERS === undefined
+    ? undefined
+    : uniqueAddresses(chainConfig.SPLIT_ADAPTERS, "splitAdapters");
+  const configuredSplitIndexes = configuredSplitAdapters?.map((adapter) =>
+    configuredAdapters.indexOf(adapter)
+  );
+  if (
+    configuredSplitAdapters !== undefined
+    && configuredSplitIndexes !== undefined
+    && configuredSplitIndexes.every((index) => index >= 0)
+  ) {
+    const adaptersCount = await reader.getAdaptersCount(blockNumber);
+    if (!Number.isInteger(adaptersCount) || adaptersCount <= 0) {
+      throw new Error("splitRouteEnumerator: on-chain adapter registry is empty");
+    }
+    if (adaptersCount > 256) {
+      throw new Error(
+        `splitRouteEnumerator: adapter count ${adaptersCount} exceeds uint8 queryAdapter capacity`,
+      );
+    }
+    if (configuredSplitIndexes.some((index) => index >= adaptersCount)) {
+      throw new Error("splitRouteEnumerator: configured split adapter index is not deployed");
+    }
+    const deployedSplitAdapters = await mapWithConcurrency(
+      configuredSplitIndexes,
+      maxConcurrentQueries,
+      (index) => reader.getAdapter(index, blockNumber),
+    );
+    for (let index = 0; index < configuredSplitAdapters.length; index++) {
+      if (
+        normalizedAddress(deployedSplitAdapters[index], `onchainSplitAdapters[${index}]`)
+        !== configuredSplitAdapters[index]
+      ) {
+        throw new Error(
+          `splitRouteEnumerator: configured split adapter index ${configuredSplitIndexes[index]} does not match the deployed adapter`,
+        );
+      }
+    }
+    return {
+      blockNumber,
+      adapters: configuredAdapters,
+      trustedTokens: configuredTrustedTokens,
+      validationScope: "split-allowlist",
+      drift: {
+        configuredAdaptersMissingOnchain: [],
+        onchainAdaptersMissingConfig: [],
+        configuredTrustedTokensMissingOnchain: [],
+        onchainTrustedTokensMissingConfig: [],
+      },
+    };
+  }
+
   const [adaptersCount, trustedTokensCount] = await Promise.all([
     reader.getAdaptersCount(blockNumber),
     reader.getTrustedTokensCount(blockNumber),
@@ -247,28 +309,36 @@ async function readRegistry(
     throw new Error("splitRouteEnumerator: invalid on-chain trusted token count");
   }
 
-  const [rawAdapters, rawTrustedTokens] = await Promise.all([
-    Promise.all(new Array(adaptersCount).fill(undefined).map((_, index) =>
-      reader.getAdapter(index, blockNumber))),
-    Promise.all(new Array(trustedTokensCount).fill(undefined).map((_, index) =>
-      reader.getTrustedToken(index, blockNumber))),
-  ]);
+  const registryReads = [
+    ...new Array(adaptersCount).fill(undefined).map((_, index) => ({
+      kind: "adapter" as const,
+      index,
+    })),
+    ...new Array(trustedTokensCount).fill(undefined).map((_, index) => ({
+      kind: "trustedToken" as const,
+      index,
+    })),
+  ];
+  const registryValues = await mapWithConcurrency(
+    registryReads,
+    maxConcurrentQueries,
+    (entry) => entry.kind === "adapter"
+      ? reader.getAdapter(entry.index, blockNumber)
+      : reader.getTrustedToken(entry.index, blockNumber),
+  );
+  const rawAdapters = registryValues.slice(0, adaptersCount);
+  const rawTrustedTokens = registryValues.slice(adaptersCount);
   const adapters = uniqueAddresses(rawAdapters, "onchainAdapters");
   const trustedTokens = uniqueAddresses(rawTrustedTokens, "onchainTrustedTokens");
   if (adapters.length !== rawAdapters.length) {
     throw new Error("splitRouteEnumerator: on-chain adapter registry contains duplicates");
   }
 
-  const configuredAdapters = uniqueAddresses(chainConfig.ADAPTERS ?? [], "configuredAdapters");
-  const configuredTrustedTokens = uniqueAddresses(
-    chainConfig.TRUSTED_TOKENS ?? [],
-    "configuredTrustedTokens",
-  );
-
   return {
     blockNumber,
     adapters,
     trustedTokens,
+    validationScope: "full",
     drift: {
       configuredAdaptersMissingOnchain: difference(configuredAdapters, adapters),
       onchainAdaptersMissingConfig: difference(adapters, configuredAdapters),
@@ -282,13 +352,6 @@ async function readRegistry(
       ),
     },
   };
-}
-
-interface SearchState {
-  path: string[];
-  adapters: string[];
-  amounts: bigint[];
-  hops: AdapterHopQuote[];
 }
 
 export async function enumerateSplitRoutes(
@@ -329,12 +392,35 @@ export async function enumerateSplitRoutes(
   }
 
   const reader = options.reader ?? createOnchainSplitRouteReader(provider, chainConfig);
-  const blockNumber = await reader.getBlockNumber();
-  const registry = await readRegistry(reader, chainConfig, blockNumber);
-  const graphTokens = uniqueAddresses(
-    [...registry.trustedTokens, normalizedTokenOut],
-    "candidateTokens",
+  const blockNumber = options.blockNumber ?? await reader.getBlockNumber();
+  const registry = await readRegistry(
+    reader,
+    chainConfig,
+    blockNumber,
+    maxConcurrentQueries,
   );
+  const splitAdapterAllowlist = chainConfig.SPLIT_ADAPTERS === undefined
+    ? registry.adapters
+    : uniqueAddresses(chainConfig.SPLIT_ADAPTERS, "splitAdapters");
+  const allowedAdapters = new Set(splitAdapterAllowlist);
+  const eligibleAdapterIndexes = registry.adapters
+    .map((adapter, index) => ({ adapter, index }))
+    .filter(({ adapter }) => allowedAdapters.has(adapter))
+    .map(({ index }) => index);
+  if (eligibleAdapterIndexes.length === 0) {
+    throw new Error("splitRouteEnumerator: no whitelisted split adapters are deployed");
+  }
+  const bridgeTokens = uniqueAddresses(
+    [
+      chainConfig.WRAPPED_NATIVE,
+      chainConfig.USD_STABLE,
+      ...(chainConfig.STABLE_TOKENS ?? []),
+      ...registry.trustedTokens,
+    ],
+    "candidateTokens",
+  ).filter((token) =>
+    token !== normalizedTokenIn && token !== normalizedTokenOut
+  ).slice(0, 2);
 
   const diagnostics: SplitRouteDiagnostics = {
     adapterQueries: 0,
@@ -349,17 +435,16 @@ export async function enumerateSplitRoutes(
     currentAmount: bigint,
     currentToken: string,
     nextToken: string,
+    resultLimit = topAdaptersPerHop,
   ): Promise<AdapterHopQuote[]> => {
     const remainingBudget = maxAdapterQueries - diagnostics.adapterQueries;
     if (remainingBudget <= 0) {
       diagnostics.queryBudgetExhausted = true;
       return [];
     }
-    const adapterIndexes = registry.adapters
-      .map((_, index) => index)
-      .slice(0, remainingBudget);
+    const adapterIndexes = eligibleAdapterIndexes.slice(0, remainingBudget);
     diagnostics.adapterQueries += adapterIndexes.length;
-    if (adapterIndexes.length < registry.adapters.length) {
+    if (adapterIndexes.length < eligibleAdapterIndexes.length) {
       diagnostics.queryBudgetExhausted = true;
     }
 
@@ -404,35 +489,66 @@ export async function enumerateSplitRoutes(
         if (outputOrder !== BigInt(0)) return outputOrder > BigInt(0) ? 1 : -1;
         return left.adapterIndex - right.adapterIndex;
       })
-      .slice(0, topAdaptersPerHop);
+      .slice(0, resultLimit);
   };
 
-  const explore = async (state: SearchState): Promise<void> => {
-    const stepsUsed = state.path.length - 1;
-    if (stepsUsed >= maxSteps || diagnostics.queryBudgetExhausted) return;
-    const currentToken = state.path[state.path.length - 1];
-    const currentAmount = state.amounts[state.amounts.length - 1];
-    const visited = new Set(state.path);
+  const directQuotes = await quoteHop(
+    amountIn,
+    normalizedTokenIn,
+    normalizedTokenOut,
+    maxRoutes,
+  );
+  for (const quote of directQuotes) {
+    const validated = validateSplitRoute(
+      {
+        amountIn,
+        expectedOut: quote.amountOut,
+        amounts: [amountIn, BigInt(quote.amountOut)],
+        path: [normalizedTokenIn, normalizedTokenOut],
+        adapters: [quote.adapter],
+      },
+      normalizedTokenIn,
+      normalizedTokenOut,
+    );
+    discovered.set(validated.routeId, {
+      routeId: validated.routeId,
+      path: validated.normalizedPath,
+      adapters: validated.normalizedAdapters,
+      amounts: [amountIn.toString(), quote.amountOut],
+      sourceIds: validated.sourceIds,
+      expectedOut: quote.amountOut,
+      hops: [quote],
+    });
+  }
 
-    for (const nextToken of graphTokens) {
-      if (diagnostics.queryBudgetExhausted) return;
-      if (visited.has(nextToken)) continue;
-      const quotes = await quoteHop(currentAmount, currentToken, nextToken);
-      for (const quote of quotes) {
-        const nextState: SearchState = {
-          path: [...state.path, nextToken],
-          adapters: [...state.adapters, quote.adapter],
-          amounts: [...state.amounts, BigInt(quote.amountOut)],
-          hops: [...state.hops, quote],
-        };
-        if (nextToken === normalizedTokenOut) {
+  if (discovered.size < 2 && maxSteps > 1) {
+    for (const bridgeToken of bridgeTokens) {
+      if (diagnostics.queryBudgetExhausted || discovered.size >= maxRoutes) break;
+      const firstHops = await quoteHop(
+        amountIn,
+        normalizedTokenIn,
+        bridgeToken,
+      );
+      for (const firstHop of firstHops) {
+        if (diagnostics.queryBudgetExhausted || discovered.size >= maxRoutes) break;
+        const secondHops = await quoteHop(
+          BigInt(firstHop.amountOut),
+          bridgeToken,
+          normalizedTokenOut,
+        );
+        for (const secondHop of secondHops) {
+          const amounts = [
+            amountIn,
+            BigInt(firstHop.amountOut),
+            BigInt(secondHop.amountOut),
+          ];
           const validated = validateSplitRoute(
             {
               amountIn,
-              expectedOut: quote.amountOut,
-              amounts: nextState.amounts,
-              path: nextState.path,
-              adapters: nextState.adapters,
+              expectedOut: secondHop.amountOut,
+              amounts,
+              path: [normalizedTokenIn, bridgeToken, normalizedTokenOut],
+              adapters: [firstHop.adapter, secondHop.adapter],
             },
             normalizedTokenIn,
             normalizedTokenOut,
@@ -441,24 +557,15 @@ export async function enumerateSplitRoutes(
             routeId: validated.routeId,
             path: validated.normalizedPath,
             adapters: validated.normalizedAdapters,
-            amounts: nextState.amounts.map((value) => value.toString()),
+            amounts: amounts.map((value) => value.toString()),
             sourceIds: validated.sourceIds,
-            expectedOut: quote.amountOut,
-            hops: nextState.hops,
+            expectedOut: secondHop.amountOut,
+            hops: [firstHop, secondHop],
           });
-          continue;
         }
-        await explore(nextState);
       }
     }
-  };
-
-  await explore({
-    path: [normalizedTokenIn],
-    adapters: [],
-    amounts: [amountIn],
-    hops: [],
-  });
+  }
 
   const routes = [...discovered.values()].sort((left, right) => {
     const outputOrder = BigInt(right.expectedOut) - BigInt(left.expectedOut);

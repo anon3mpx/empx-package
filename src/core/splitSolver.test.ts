@@ -14,6 +14,7 @@ import {
 import type {
   SplitRouteCandidate,
   SplitRouteEnumerationResult,
+  SplitRouteEnumeratorOptions,
   SplitRouteReader,
 } from "./splitRouteEnumerator.js";
 import {
@@ -624,6 +625,215 @@ asyncTest("fee-aware solver quotes net amounts and returns gross split inputs", 
   if (grossTotal !== BigInt(10_000)) {
     throw new Error(`gross legs sum to ${grossTotal}, expected 10000`);
   }
+});
+
+asyncTest("verified split whitelist bounds the default adapter query budget", async () => {
+  const provider = new StubProvider(new Map(), (amountIn) => ({
+    amountOut: amountIn,
+    path: [TOKEN_IN, TOKEN_OUT],
+    gasEstimate: 120_000n,
+  }));
+  const dependencies = makeDependencies(provider);
+  const enumerateRoutes = dependencies.enumerateRoutes!;
+  let maxAdapterQueries: number | undefined;
+  dependencies.enumerateRoutes = async (...args) => {
+    maxAdapterQueries = args[6]?.maxAdapterQueries;
+    return enumerateRoutes(...args);
+  };
+
+  await findBestSplitRouting(
+    provider as unknown as ethers.Provider,
+    {
+      ...STUB_CHAIN_CONFIG,
+      SPLIT_ADAPTERS: [
+        ...ROUTE_ADAPTERS,
+        "0x" + "25".repeat(20),
+      ],
+    },
+    1_000n,
+    TOKEN_IN,
+    TOKEN_OUT,
+    1,
+    { maxSplits: 2 },
+    dependencies,
+  );
+
+  assertEqual(maxAdapterQueries, 40, "five adapters receive an eight-hop query budget each");
+});
+
+asyncTest("single baseline is quoted before split enumeration at the same block", async () => {
+  const provider = new StubProvider(new Map(), (amountIn) => ({
+    amountOut: amountIn,
+    path: [TOKEN_IN, TOKEN_OUT],
+    gasEstimate: 120_000n,
+  }));
+  const dependencies = makeDependencies(provider);
+  dependencies.reader = {
+    getBlockNumber: async () => 77,
+  } as SplitRouteReader;
+  const enumerateRoutes = dependencies.enumerateRoutes!;
+  dependencies.enumerateRoutes = async (...args) => {
+    assertEqual(provider.findBestCalls, 1, "baseline call precedes enumeration");
+    assertEqual(
+      (args[6] as SplitRouteEnumeratorOptions & { blockNumber?: number }).blockNumber,
+      77,
+      "enumeration block",
+    );
+    return enumerateRoutes(...args);
+  };
+
+  await findBestSplitRouting(
+    provider as unknown as ethers.Provider,
+    STUB_CHAIN_CONFIG,
+    1_000n,
+    TOKEN_IN,
+    TOKEN_OUT,
+    1,
+    { maxSplits: 2 },
+    dependencies,
+  );
+});
+
+asyncTest("default two-leg search only requotes 40/50/60 percent allocations", async () => {
+  const provider = new StubProvider(new Map(), (amountIn) => ({
+    amountOut: amountIn === 1_000n ? 1_000n : amountIn + 10n,
+    path: [TOKEN_IN, TOKEN_OUT],
+    gasEstimate: 120_000n,
+  }));
+  const dependencies = makeDependencies(provider);
+  const quoteRoute = dependencies.quoteRoute!;
+  const allocationAmounts = new Set<string>();
+  dependencies.quoteRoute = async (...args) => {
+    allocationAmounts.add(args[2].toString());
+    return quoteRoute(...args);
+  };
+
+  await findBestSplitRouting(
+    provider as unknown as ethers.Provider,
+    STUB_CHAIN_CONFIG,
+    1_000n,
+    TOKEN_IN,
+    TOKEN_OUT,
+    1,
+    { maxSplits: 2, minSavingsBps: 0 },
+    dependencies,
+  );
+
+  assertEqual(
+    [...allocationAmounts].sort().join(","),
+    "400,500,600",
+    "bounded two-leg allocation amounts",
+  );
+});
+
+asyncTest("best-effort preview returns a valid split even when it is not beneficial", async () => {
+  const responses = new Map<string, StubResponse>([
+    ["1000", { amountOut: 1_000n, path: [TOKEN_IN, TOKEN_OUT], gasEstimate: 100n }],
+    ["500", { amountOut: 450n, path: [TOKEN_IN, TOKEN_OUT], gasEstimate: 100n }],
+    ["600", { amountOut: 540n, path: [TOKEN_IN, TOKEN_OUT], gasEstimate: 100n }],
+    ["400", { amountOut: 360n, path: [TOKEN_IN, TOKEN_OUT], gasEstimate: 100n }],
+  ]);
+  const provider = new StubProvider(responses);
+
+  const result = await findBestSplitRouting(
+    provider as unknown as ethers.Provider,
+    STUB_CHAIN_CONFIG,
+    1_000n,
+    TOKEN_IN,
+    TOKEN_OUT,
+    1,
+    {
+      maxSplits: 2,
+      minSavingsBps: 10,
+      slippageBps: 0,
+      selectionPolicy: "best-effort",
+    },
+    makeDependencies(provider),
+  );
+
+  assertEqual(result.routing, "split", "best-effort preview routing");
+  assertEqual(result.estimatedOut, "900", "highest structurally valid split output");
+  assertEqual(result.splitSavingsBps, -1_000, "negative gross savings is explicit");
+  assertEqual(result.economics?.beneficial, false, "non-beneficial metadata");
+});
+
+asyncTest("fast allocations preserve the configured minimum leg share", async () => {
+  const provider = new StubProvider(new Map(), (amountIn) => ({
+    amountOut: amountIn === 1_000n ? 1_000n : amountIn + 10n,
+    path: [TOKEN_IN, TOKEN_OUT],
+    gasEstimate: 120_000n,
+  }));
+  const dependencies = makeDependencies(provider);
+  const quoteRoute = dependencies.quoteRoute!;
+  const allocationAmounts = new Set<string>();
+  dependencies.quoteRoute = async (...args) => {
+    allocationAmounts.add(args[2].toString());
+    return quoteRoute(...args);
+  };
+
+  await findBestSplitRouting(
+    provider as unknown as ethers.Provider,
+    STUB_CHAIN_CONFIG,
+    1_000n,
+    TOKEN_IN,
+    TOKEN_OUT,
+    1,
+    { maxSplits: 2, minSavingsBps: 0, minLegShareBps: 5_000 },
+    dependencies,
+  );
+
+  assertEqual(
+    [...allocationAmounts].sort().join(","),
+    "500",
+    "only the 50/50 allocation satisfies a 5000-bps leg minimum",
+  );
+});
+
+asyncTest("allocation requotes use the configured bounded concurrency", async () => {
+  const provider = new StubProvider(new Map(), (amountIn) => ({
+    amountOut: amountIn === 1_000n ? 1_000n : amountIn + 10n,
+    path: [TOKEN_IN, TOKEN_OUT],
+    gasEstimate: 120_000n,
+  }));
+  const dependencies = makeDependencies(
+    provider,
+    [directRoute(0), directRoute(1), directRoute(2), directRoute(3)],
+  );
+  let active = 0;
+  let maxActive = 0;
+  dependencies.quoteRoute = async (
+    _reader,
+    route,
+    amountIn,
+  ) => {
+    active++;
+    maxActive = Math.max(maxActive, active);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    active--;
+    return {
+      amounts: [amountIn.toString(), (amountIn + 10n).toString()],
+      path: route.path,
+      adapters: route.adapters,
+      gasEstimate: "120000",
+    };
+  };
+
+  await findBestSplitRouting(
+    provider as unknown as ethers.Provider,
+    STUB_CHAIN_CONFIG,
+    1_000n,
+    TOKEN_IN,
+    TOKEN_OUT,
+    1,
+    {
+      maxSplits: 2,
+      minSavingsBps: 0,
+      maxConcurrentQueries: 3,
+    },
+    dependencies,
+  );
+
+  assertEqual(maxActive, 3, "allocation quote concurrency");
 });
 
 // ─── Wait for async tests then summarise ──────────────────────────────────────

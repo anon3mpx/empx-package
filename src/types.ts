@@ -9,6 +9,8 @@ export interface ChainInfo {
   ROUTER_ADDRESS: string; NATIVE_ADDRESS: string; WRAPPED_NATIVE: string;
   USD_STABLE: string; USD_STABLE_DECIMALS: number;
   STABLE_TOKENS: string[]; TRUSTED_TOKENS: string[]; ADAPTERS: string[];
+  /** Chain-specific adapter allowlist used only by split-route discovery. */
+  SPLIT_ADAPTERS?: string[];
   /** EmpsealMulticallRouter address — only populated where deployed.
    *  Required for split routing.  When absent, the SDK falls back to
    *  single-route quotes for that chain. */
@@ -47,6 +49,8 @@ export interface SplitSwapOptions {
   slippageBps?: number;
   maxSplits?: number;
   minSavingsBps?: number;
+  /** Maximum wall-clock time spent searching for a split. Default: 10000ms. */
+  splitSearchTimeoutMs?: number;
   /** Sender used for balance, allowance, full-batch call, and gas validation. */
   sender?: string;
   feeContext?: FeeResolutionContext;

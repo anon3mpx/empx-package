@@ -502,6 +502,105 @@ async function main(): Promise<void> {
     assertEqual(fixture.validationInputs().length, 0, "quote is not jointly validated");
   });
 
+  await test("forced split preview requests best-effort solver selection", async () => {
+    const fixture = makeContext();
+    let selectionPolicy: string | undefined;
+    (fixture.context as typeof fixture.context & {
+      findSplit: (...args: any[]) => Promise<SplitResult>;
+    }).findSplit = async (...args: any[]) => {
+      selectionPolicy = args[6]?.selectionPolicy;
+      return WINNING_SPLIT;
+    };
+
+    const result = await quote(
+      { ...request, options: { routing: "split" } },
+      fixture.context,
+    );
+
+    assertEqual(result.routing, "split", "forced preview routing");
+    assertEqual(selectionPolicy, "best-effort", "solver selection policy");
+  });
+
+  await test("auto quote falls back when split discovery rejects", async () => {
+    const fixture = makeContext();
+    (fixture.context as typeof fixture.context & {
+      findSplit: () => Promise<SplitResult>;
+    }).findSplit = async () => {
+      throw new Error("split RPC failed");
+    };
+
+    const result = await quote(
+      { ...request, options: { routing: "auto" } },
+      fixture.context,
+    );
+
+    assertEqual(result.routing, "single", "auto rejection fallback");
+    assertEqual(fixture.fallbackCalls(), 1, "fallback calls");
+  });
+
+  await test("auto executable preparation falls back when split discovery rejects", async () => {
+    const fixture = makeContext();
+    (fixture.context as typeof fixture.context & {
+      findSplit: () => Promise<SplitResult>;
+    }).findSplit = async () => {
+      throw new Error("split RPC failed");
+    };
+
+    const result = await prepare(
+      {
+        ...request,
+        options: { routing: "auto", sender: RECIPIENT },
+      },
+      fixture.context,
+    );
+
+    assertEqual(result.routing, "single", "auto executable rejection fallback");
+    assertEqual(fixture.fallbackCalls(), 1, "fallback calls");
+  });
+
+  await test("auto quote falls back when split discovery exceeds its search budget", async () => {
+    const fixture = makeContext();
+    (fixture.context as typeof fixture.context & {
+      findSplit: () => Promise<SplitResult>;
+    }).findSplit = async () => new Promise<SplitResult>((_resolve, reject) => {
+      setTimeout(() => reject(new Error("late split failure")), 50);
+    });
+
+    const result = await quote(
+      {
+        ...request,
+        options: { routing: "auto", splitSearchTimeoutMs: 5 } as any,
+      },
+      fixture.context,
+    );
+
+    assertEqual(result.routing, "single", "auto timeout fallback");
+    assertEqual(fixture.fallbackCalls(), 1, "fallback calls");
+  });
+
+  await test("forced split preview reports an explicit search timeout", async () => {
+    const fixture = makeContext();
+    (fixture.context as typeof fixture.context & {
+      findSplit: () => Promise<SplitResult>;
+    }).findSplit = async () => new Promise<SplitResult>((_resolve, reject) => {
+      setTimeout(() => reject(new Error("late split failure")), 50);
+    });
+
+    await assertRejects(
+      () => quote(
+        {
+          ...request,
+          options: { routing: "split", splitSearchTimeoutMs: 5 } as any,
+        },
+        fixture.context,
+      ),
+      (error) => error instanceof EmpxError
+        && error.code === ERROR_CODES.SPLIT_UNAVAILABLE
+        && error.context.reason === "SPLIT_SEARCH_TIMEOUT",
+      "forced preview timeout",
+    );
+  });
+
   await test("prepared split can be revalidated immediately before submission", async () => {
     const fixture = makeContext();
     const prepared = await prepare(

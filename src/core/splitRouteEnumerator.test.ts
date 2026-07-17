@@ -54,6 +54,9 @@ class FakeReader implements SplitRouteReader {
   readonly quoteCalls: string[] = [];
   readonly quotes = new Map<string, bigint>();
   readonly failingAdapters = new Set<number>();
+  registryConcurrencyLimit: number | undefined;
+  activeRegistryQueries = 0;
+  maxActiveRegistryQueries = 0;
   activeQueries = 0;
   maxActiveQueries = 0;
 
@@ -95,7 +98,23 @@ class FakeReader implements SplitRouteReader {
 
   async getAdapter(index: number, blockTag: number): Promise<string> {
     this.calls.push({ method: `adapter:${index}`, blockTag });
-    return this.adapters[index];
+    this.activeRegistryQueries++;
+    this.maxActiveRegistryQueries = Math.max(
+      this.maxActiveRegistryQueries,
+      this.activeRegistryQueries,
+    );
+    try {
+      if (
+        this.registryConcurrencyLimit !== undefined
+        && this.activeRegistryQueries > this.registryConcurrencyLimit
+      ) {
+        throw new Error("registry RPC batch limit exceeded");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      return this.adapters[index];
+    } finally {
+      this.activeRegistryQueries--;
+    }
   }
 
   async getTrustedTokensCount(blockTag: number): Promise<number> {
@@ -105,7 +124,23 @@ class FakeReader implements SplitRouteReader {
 
   async getTrustedToken(index: number, blockTag: number): Promise<string> {
     this.calls.push({ method: `trustedToken:${index}`, blockTag });
-    return this.trustedTokens[index];
+    this.activeRegistryQueries++;
+    this.maxActiveRegistryQueries = Math.max(
+      this.maxActiveRegistryQueries,
+      this.activeRegistryQueries,
+    );
+    try {
+      if (
+        this.registryConcurrencyLimit !== undefined
+        && this.activeRegistryQueries > this.registryConcurrencyLimit
+      ) {
+        throw new Error("registry RPC batch limit exceeded");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      return this.trustedTokens[index];
+    } finally {
+      this.activeRegistryQueries--;
+    }
   }
 
   async queryAdapter(
@@ -183,9 +218,9 @@ async function main(): Promise<void> {
     "one-intermediate route",
   );
   assert.equal(
-    paths.includes(`${TOKEN_IN}>${MID_A}>${MID_B}>${TOKEN_OUT}`),
-    true,
-    "two-intermediate route",
+    paths.some((path) => path.split(">").length > 3),
+    false,
+    "fast discovery never explores more than one intermediate token",
   );
   for (const route of result.routes) {
     assert.equal(new Set(route.path.map((token) => token.toLowerCase())).size, route.path.length);
@@ -198,7 +233,7 @@ async function main(): Promise<void> {
     result.routes.length,
     "route identities are unique",
   );
-  assert.equal(result.routes[0].expectedOut, "960", "routes rank by output");
+  assert.equal(result.routes[0].expectedOut, "950", "routes rank by output");
 
   assert.deepEqual(result.registry.drift.configuredAdaptersMissingOnchain, []);
   assert.deepEqual(result.registry.drift.onchainAdaptersMissingConfig, [ADAPTER_B]);
@@ -207,6 +242,132 @@ async function main(): Promise<void> {
     [TOKEN_IN, TOKEN_OUT].sort(),
   );
   assert.deepEqual(result.registry.drift.onchainTrustedTokensMissingConfig, [MID_B]);
+
+  const cappedRegistryReader = new FakeReader();
+  cappedRegistryReader.registryConcurrencyLimit = 2;
+  await enumerateSplitRoutes(
+    {} as never,
+    CHAIN,
+    1000n,
+    TOKEN_IN,
+    TOKEN_OUT,
+    2,
+    {
+      reader: cappedRegistryReader,
+      maxAdapterQueries: 40,
+      maxConcurrentQueries: 2,
+      maxRoutes: 4,
+    },
+  );
+  assert.equal(
+    cappedRegistryReader.maxActiveRegistryQueries <= 2,
+    true,
+    "registry reads share the configured concurrency limit",
+  );
+
+  const pinnedReader = new FakeReader();
+  pinnedReader.getBlockNumber = async () => {
+    throw new Error("enumerator must reuse the supplied block");
+  };
+  const pinned = await enumerateSplitRoutes(
+    {} as never,
+    CHAIN,
+    1000n,
+    TOKEN_IN,
+    TOKEN_OUT,
+    2,
+    {
+      reader: pinnedReader,
+      blockNumber: pinnedReader.blockNumber,
+      maxAdapterQueries: 40,
+      maxConcurrentQueries: 2,
+      maxRoutes: 4,
+    } as any,
+  );
+  assert.equal(pinned.blockNumber, pinnedReader.blockNumber);
+
+  const directReader = new FakeReader();
+  const directFirst = await enumerateSplitRoutes(
+    {} as never,
+    CHAIN,
+    1000n,
+    TOKEN_IN,
+    TOKEN_OUT,
+    3,
+    {
+      reader: directReader,
+      maxAdapterQueries: 40,
+      maxConcurrentQueries: 2,
+      topAdaptersPerHop: 2,
+      maxRoutes: 10,
+    },
+  );
+  assert.equal(
+    directFirst.routes.filter((route) => route.path.length === 2).length,
+    2,
+    "both direct adapter routes are retained",
+  );
+  assert.equal(
+    directReader.quoteCalls.every((key) => {
+      const [, tokenIn, tokenOut] = key.split("|");
+      return tokenIn === TOKEN_IN && tokenOut === TOKEN_OUT;
+    }),
+    true,
+    "two direct routes stop discovery before bridge-token queries",
+  );
+
+  const whitelistReader = new FakeReader();
+  whitelistReader.failingAdapters.add(1);
+  const whitelistChain = {
+    ...CHAIN,
+    SPLIT_ADAPTERS: [ADAPTER_A],
+  };
+  const whitelisted = await enumerateSplitRoutes(
+    {} as never,
+    whitelistChain,
+    1000n,
+    TOKEN_IN,
+    TOKEN_OUT,
+    2,
+    {
+      reader: whitelistReader,
+      maxAdapterQueries: 40,
+      maxConcurrentQueries: 2,
+      topAdaptersPerHop: 1,
+      maxRoutes: 10,
+    },
+  );
+  assert.equal(whitelistReader.quoteCalls.length > 0, true);
+  assert.equal(
+    whitelistReader.quoteCalls.every((key) => key.endsWith("|0")),
+    true,
+    "split discovery only queries configured whitelist adapters",
+  );
+  assert.equal(
+    whitelisted.diagnostics.adapterFailures,
+    0,
+    "an unlisted reverting adapter is never queried",
+  );
+  assert.deepEqual(
+    whitelistReader.calls
+      .filter((call) => call.method.startsWith("adapter:"))
+      .map((call) => call.method),
+    ["adapter:0"],
+    "allowlist validation reads only configured adapter indexes",
+  );
+  assert.equal(
+    whitelistReader.calls.some((call) =>
+      call.method === "trustedTokensCount"
+      || call.method.startsWith("trustedToken:")
+    ),
+    false,
+    "allowlist validation skips the unused on-chain trusted-token registry",
+  );
+  assert.equal(
+    whitelisted.registry.validationScope,
+    "split-allowlist",
+    "registry diagnostics disclose the reduced validation scope",
+  );
 
   const budgetReader = new FakeReader();
   const budgeted = await enumerateSplitRoutes(
@@ -224,8 +385,16 @@ async function main(): Promise<void> {
       maxRoutes: 10,
     },
   );
-  assert.equal(budgetReader.quoteCalls.length, 3, "query budget is exact");
-  assert.equal(budgeted.diagnostics.queryBudgetExhausted, true);
+  assert.equal(
+    budgetReader.quoteCalls.length <= 3,
+    true,
+    "query budget is never exceeded",
+  );
+  assert.equal(
+    budgeted.diagnostics.queryBudgetExhausted,
+    false,
+    "direct-route success can finish before exhausting the budget",
+  );
 
   const emptyReader = new FakeReader();
   emptyReader.adapters.splice(0);

@@ -617,6 +617,7 @@ const preview = await router.quoteSplitSwap(
     slippageBps: 200,
     maxSplits: 3,
     minSavingsBps: 10,
+    splitSearchTimeoutMs: 10_000,
   }
 );
 
@@ -633,8 +634,13 @@ ordinary single-route result.
 | `routing` | Behavior |
 | --- | --- |
 | `"auto"` | Returns an executable split only after every safety, economic, sender, allowance, freshness, full-call, and gas-estimation gate succeeds. Otherwise it returns the existing single route. This is the default. |
-| `"split"` | Requires a validated beneficial split and throws a structured split error instead of falling back. |
+| `"split"` | `quoteSplitSwap()` returns the best structurally valid split preview and exposes whether it is beneficial. Executable `splitSwap()` still requires a beneficial, fully validated split and throws instead of falling back. |
 | `"single"` | Calls the existing `router.swap()` flow unchanged. |
+
+`splitSearchTimeoutMs` controls split discovery only and defaults to 10 seconds.
+It does not change the 60-second quote validity window. When the search budget
+expires, `auto` returns the ordinary single route; forced split reports
+`SPLIT_UNAVAILABLE` with `reason: "SPLIT_SEARCH_TIMEOUT"`.
 
 ### Approval-safe execution sequence
 
