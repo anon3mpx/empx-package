@@ -225,7 +225,7 @@ const SINGLE_RESULT: SwapResult = {
     quoteId: "single",
     timestamp: 1,
     validUntil: 2,
-    sdkVersion: "2.3.0",
+    sdkVersion: "2.4.0",
   },
   calldata: { to: CHAIN.ROUTER_ADDRESS, data: "0x12345678", value: "0" },
   swapType: "ERC20ToERC20",
@@ -411,7 +411,7 @@ function makeContext(overrides: Partial<{
     chainConfig: overrides.chainConfig ?? CHAIN,
     feeBps: BigInt(28),
     affiliateFeeBps: "0",
-    sdkVersion: "2.3.0",
+    sdkVersion: "2.4.0",
     integratorId: overrides.integratorId,
     singleFallback: async (solverResult?: SplitResult) => {
       fallbackCalls++;

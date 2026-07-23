@@ -22,7 +22,7 @@ async function run() {
 
   assert.equal(prepared.swapType, legacy.swapType);
   assert.deepEqual(prepared.calldata, legacy.calldata);
-  assert.equal(prepared.tradeInfo.sdkVersion, "2.3.0");
+  assert.equal(prepared.tradeInfo.sdkVersion, "2.4.0");
   assert.equal(
     prepared.tradeInfo.validUntil - prepared.tradeInfo.timestamp,
     60_000,
