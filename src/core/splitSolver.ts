@@ -9,10 +9,12 @@ import {
   type SplitEconomicsMetadata,
 } from "./splitEconomics.js";
 import {
+  createBatchedSplitRouteReader,
   createOnchainSplitRouteReader,
   enumerateSplitRoutes,
   quoteSplitRouteAtAmount,
   type SplitRouteCandidate,
+  type SplitRouteDiagnostics,
   type SplitRouteEnumerationResult,
   type SplitRouteEnumeratorOptions,
   type SplitRouteReader,
@@ -55,6 +57,12 @@ export interface SplitResult {
   /** Ranked independently quoted portfolios for later full-batch simulation. */
   rankedPortfolios?: SplitPortfolio[];
   quoteBlock?: number;
+  /** Diagnostics from route discovery at quoteBlock. */
+  routeDiagnostics?: SplitRouteDiagnostics;
+  /** Which full-size quote established the single-route comparison baseline. */
+  singleBaselineSource?: "findBestPath" | "enumerated-route";
+  /** Human-readable discovery failure retained when safe single fallback succeeds. */
+  routeEnumerationError?: string;
   economics?: SplitEconomicsMetadata;
   selectionReason?:
     | "ROUTE_ENUMERATION_UNAVAILABLE"
@@ -119,12 +127,7 @@ const ALLOCATIONS_4: number[][] = [
   [3000, 3000, 2000, 2000],
   [4000, 2500, 2000, 1500],
 ];
-const FAST_ALLOCATIONS_2: number[][] = [
-  [5000, 5000],
-  [6000, 4000],
-  [4000, 6000],
-];
-const FAST_ALLOCATION_3: number[] = [3334, 3333, 3333];
+const EQUAL_THIRDS: number[] = [3334, 3333, 3333];
 
 function candidatesUpTo(maxSplits: number): number[][] {
   const out: number[][] = [];
@@ -172,6 +175,7 @@ function allocationGrid(
   minShareBps: number,
 ): number[][] {
   const result: number[][] = [];
+  const firstGridShare = Math.ceil(minShareBps / stepBps) * stepBps;
   const walk = (remaining: number, selected: number[]) => {
     const slots = parts - selected.length;
     if (slots === 1) {
@@ -181,7 +185,7 @@ function allocationGrid(
       return;
     }
     const maximum = remaining - minShareBps * (slots - 1);
-    for (let share = minShareBps; share <= maximum; share += stepBps) {
+    for (let share = firstGridShare; share <= maximum; share += stepBps) {
       selected.push(share);
       walk(remaining - share, selected);
       selected.pop();
@@ -263,7 +267,7 @@ export async function findBestSplitRouting(
   const minLegShareBps = options.minLegShareBps ?? 1000;
   const maxRouteCandidates = options.maxRouteCandidates ?? 4;
   const maxRankedPortfolios = options.maxRankedPortfolios ?? 8;
-  const maxAllocationQueries = options.maxAllocationQueries ?? 24;
+  const maxAllocationQueries = options.maxAllocationQueries ?? 40;
   const perLegGasUnits = options.perLegGasUnits ?? DEFAULT_PER_LEG_GAS_UNITS;
   const multicallOverheadGasUnits = options.multicallOverheadGasUnits
     ?? DEFAULT_MULTICALL_GAS_UNITS;
@@ -290,15 +294,20 @@ export async function findBestSplitRouting(
   }
 
   const customPipeline = dependencies.enumerateRoutes && dependencies.quoteRoute;
-  const reader = dependencies.reader
+  const reader = createBatchedSplitRouteReader(dependencies.reader
     ?? (customPipeline
       ? ({} as SplitRouteReader)
-      : createOnchainSplitRouteReader(provider, chainConfig));
+      : createOnchainSplitRouteReader(provider, chainConfig)));
   const enumerateRoutes = dependencies.enumerateRoutes ?? enumerateSplitRoutes;
   const quoteRoute = dependencies.quoteRoute ?? quoteSplitRouteAtAmount;
   const defaultAdapterQueries = chainConfig.SPLIT_ADAPTERS === undefined
     ? 256
-    : Math.min(48, chainConfig.SPLIT_ADAPTERS.length * 8);
+    : chainConfig.SPLIT_BRIDGE_TOKENS === undefined
+      ? Math.min(48, chainConfig.SPLIT_ADAPTERS.length * 8)
+      : Math.min(64, chainConfig.SPLIT_ADAPTERS.length * 10);
+  const maxConcurrentQueries = options.maxConcurrentQueries
+    ?? chainConfig.SPLIT_MAX_CONCURRENT_QUERIES
+    ?? 4;
   let pinnedBlock: number | undefined;
   if (typeof reader.getBlockNumber === "function") {
     try {
@@ -308,21 +317,34 @@ export async function findBestSplitRouting(
     }
   }
   let singlePath: PathResult | undefined;
+  let singlePathError: unknown;
+  let singleBaselineSource: SplitResult["singleBaselineSource"];
+  let singleBaselineRoute: SplitRouteCandidate | undefined;
+  let baselineAttempted = false;
+  const quoteSinglePath = async (blockTag?: number): Promise<void> => {
+    baselineAttempted = true;
+    try {
+      singlePath = await findBestPath(
+        provider,
+        chainConfig,
+        singleQuoteAmount,
+        tokenIn,
+        tokenOut,
+        maxSteps,
+        blockTag,
+      );
+      singleBaselineSource = "findBestPath";
+    } catch (error) {
+      singlePathError = error;
+    }
+  };
   if (pinnedBlock !== undefined) {
-    singlePath = await findBestPath(
-      provider,
-      chainConfig,
-      singleQuoteAmount,
-      tokenIn,
-      tokenOut,
-      maxSteps,
-      pinnedBlock,
-    );
+    await quoteSinglePath(pinnedBlock);
   }
   const enumeratorOptions: SplitRouteEnumeratorOptions = {
     reader,
     blockNumber: pinnedBlock,
-    maxConcurrentQueries: options.maxConcurrentQueries,
+    maxConcurrentQueries,
     maxAdapterQueries: options.maxAdapterQueries
       ?? options.maxQueryBudget
       ?? defaultAdapterQueries,
@@ -331,6 +353,7 @@ export async function findBestSplitRouting(
   };
 
   let enumeration: SplitRouteEnumerationResult | undefined;
+  let routeEnumerationError: string | undefined;
   try {
     enumeration = await enumerateRoutes(
       provider,
@@ -341,21 +364,40 @@ export async function findBestSplitRouting(
       maxSteps,
       enumeratorOptions,
     );
-  } catch {
+  } catch (error) {
     // Registry discovery is optional for the existing single-route baseline.
     enumeration = undefined;
+    routeEnumerationError = error instanceof Error ? error.message : String(error);
   }
 
-  singlePath ??= await findBestPath(
-    provider,
-    chainConfig,
-    singleQuoteAmount,
-    tokenIn,
-    tokenOut,
-    maxSteps,
-    enumeration?.blockNumber,
-  );
-  const singleOut = BigInt(singlePath.amounts.at(-1) ?? "0");
+  if (!singlePath && !baselineAttempted) {
+    await quoteSinglePath(enumeration?.blockNumber);
+  }
+  const routes = enumeration
+    ? safeRouteCandidates(
+      enumeration,
+      tokenIn,
+      tokenOut,
+      singleQuoteAmount,
+      maxRouteCandidates,
+    )
+    : [];
+  if (!singlePath && routes.length > 0) {
+    singleBaselineRoute = routes[0];
+    singlePath = {
+      amounts: [...singleBaselineRoute.amounts],
+      path: [...singleBaselineRoute.path],
+      adapters: [...singleBaselineRoute.adapters],
+      gasEstimate: "0",
+    };
+    singleBaselineSource = "enumerated-route";
+  }
+  if (!singlePath) {
+    if (singlePathError !== undefined) throw singlePathError;
+    throw new Error("splitSolver: no safe full-size route baseline is available");
+  }
+  const resolvedSinglePath = singlePath;
+  const singleOut = BigInt(resolvedSinglePath.amounts.at(-1) ?? "0");
   const singleMinimumOut = singleOut * BigInt(10_000 - slippageBps) / 10_000n;
   const singleResult: SplitResult = {
     routing: "single",
@@ -364,25 +406,23 @@ export async function findBestSplitRouting(
       shareBps: 10_000,
       amountIn: amountIn.toString(),
       expectedOut: singleOut.toString(),
-      path: singlePath,
+      path: resolvedSinglePath,
+      routeId: singleBaselineRoute?.routeId,
+      sourceIds: singleBaselineRoute?.sourceIds,
     }],
     splitSavingsBps: 0,
     gasEstimateWei: "0",
     candidatesEvaluated: 1,
-    quoteBlock: enumeration?.blockNumber,
+    quoteBlock: enumeration?.blockNumber ?? pinnedBlock,
+    routeDiagnostics: enumeration?.diagnostics,
+    singleBaselineSource,
+    routeEnumerationError,
   };
   if (!enumeration) {
     singleResult.selectionReason = "ROUTE_ENUMERATION_UNAVAILABLE";
     return singleResult;
   }
 
-  const routes = safeRouteCandidates(
-    enumeration,
-    tokenIn,
-    tokenOut,
-    singleQuoteAmount,
-    maxRouteCandidates,
-  );
   if (routes.length < 2) {
     singleResult.selectionReason = "NO_DISTINCT_ROUTES";
     return singleResult;
@@ -390,7 +430,7 @@ export async function findBestSplitRouting(
 
   let allocationQueries = 0;
   let candidatesEvaluated = 1;
-  const maxAllocationConcurrency = Math.max(1, options.maxConcurrentQueries ?? 4);
+  const maxAllocationConcurrency = Math.max(1, maxConcurrentQueries);
   let activeAllocationQueries = 0;
   const allocationQueue: Array<() => void> = [];
   const scheduleAllocationQuery = <T>(task: () => Promise<T>): Promise<T> =>
@@ -437,7 +477,7 @@ export async function findBestSplitRouting(
       provider,
       chainConfig,
       tokenOut,
-      singleGasUnits: BigInt(singlePath.gasEstimate || "0"),
+      singleGasUnits: BigInt(resolvedSinglePath.gasEstimate || "0"),
       splitGasUnits,
       blockTag: enumeration!.blockNumber,
       maxSteps,
@@ -531,27 +571,50 @@ export async function findBestSplitRouting(
     return portfolio;
   };
 
-  const twoLegEvaluations: Array<Promise<SplitPortfolio | null>> = [];
-  for (const routeSet of combinations(routes, 2)) {
-    for (const shares of FAST_ALLOCATIONS_2) {
-      if (shares.some((share) => share < minLegShareBps)) continue;
-      twoLegEvaluations.push(evaluate(routeSet, shares));
+  // A three-way search is deliberately limited to the three strongest safe
+  // routes. This keeps the shared 10% quote curves and both refinement passes
+  // within the default allocation-query ceiling.
+  const optimizationRoutes = maxSplits >= 3 ? routes.slice(0, 3) : routes;
+  const coarseEvaluations: Array<Promise<SplitPortfolio | null>> = [];
+  for (const routeSet of combinations(optimizationRoutes, 2)) {
+    for (const shares of allocationGrid(2, 1_000, minLegShareBps)) {
+      coarseEvaluations.push(evaluate(routeSet, shares));
     }
   }
-  await Promise.all(twoLegEvaluations);
+  if (maxSplits >= 3 && optimizationRoutes.length >= 3) {
+    const threeLegAllocations = allocationGrid(3, 1_000, minLegShareBps);
+    if (EQUAL_THIRDS.every((share) => share >= minLegShareBps)) {
+      threeLegAllocations.push(EQUAL_THIRDS);
+    }
+    for (const routeSet of combinations(optimizationRoutes, 3)) {
+      for (const shares of threeLegAllocations) {
+        coarseEvaluations.push(evaluate(routeSet, shares));
+      }
+    }
+  }
+  await Promise.all(coarseEvaluations);
 
-  if (
-    portfolios.size === 0
-    && maxSplits >= 3
-    && routes.length >= 3
-    && FAST_ALLOCATION_3.every((share) => share >= minLegShareBps)
-  ) {
-    const threeLegEvaluations: Array<Promise<SplitPortfolio | null>> = [];
-    for (const routeSet of combinations(routes, 3)) {
-      threeLegEvaluations.push(evaluate(routeSet, FAST_ALLOCATION_3));
+  const coarsePortfolios = [...portfolios.values()];
+  const routeMap = new Map(optimizationRoutes.map((route) => [route.routeId, route]));
+  const refinementEvaluations: Array<Promise<SplitPortfolio | null>> = [];
+  for (const splitCount of [2, 3]) {
+    if (splitCount > maxSplits) continue;
+    const coarseBest = coarsePortfolios
+      .filter((portfolio) => portfolio.legs.length === splitCount)
+      .sort(sortPortfolios)[0];
+    if (!coarseBest) continue;
+    const selectedRoutes = coarseBest.routeIds.map((routeId) => routeMap.get(routeId));
+    if (selectedRoutes.some((route) => route === undefined)) continue;
+    const coarseShares = coarseBest.legs.map((leg) => leg.shareBps);
+    for (const shares of refinementGrid(coarseShares, minLegShareBps)) {
+      if (shares.every((share, index) => share === coarseShares[index])) continue;
+      refinementEvaluations.push(evaluate(
+        selectedRoutes as SplitRouteCandidate[],
+        shares,
+      ));
     }
-    await Promise.all(threeLegEvaluations);
   }
+  await Promise.all(refinementEvaluations);
 
   const ranked = [...portfolios.values()]
     .sort(sortPortfolios)
@@ -575,6 +638,9 @@ export async function findBestSplitRouting(
     candidatesEvaluated,
     rankedPortfolios: ranked,
     quoteBlock: enumeration.blockNumber,
+    routeDiagnostics: enumeration.diagnostics,
+    singleBaselineSource,
+    routeEnumerationError,
     economics: best.economics,
   };
 }

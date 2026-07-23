@@ -310,6 +310,7 @@ export async function prepareSplitQuote(
         selectionReason: split.selectionReason,
         economicReason: split.selectionReason,
         candidatesEvaluated: split.candidatesEvaluated,
+        routeEnumerationError: split.routeEnumerationError,
       },
     );
   }
@@ -529,6 +530,7 @@ export async function prepareSplitSwap(
           selectionReason: split.selectionReason,
           economicReason: split.selectionReason,
           candidatesEvaluated: split.candidatesEvaluated,
+          routeEnumerationError: split.routeEnumerationError,
         },
       );
     }

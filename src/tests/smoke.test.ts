@@ -67,6 +67,42 @@ assert(CHAIN_IDS.PULSECHAIN === 369, "CHAIN_IDS.PULSECHAIN = 369");
 assert(!!CHAINS[42161], "CHAINS has Arbitrum entry");
 assert(!!CHAINS[369], "CHAINS has PulseChain entry");
 
+const baseSplitAdapters = getChainConfig(CHAIN_IDS.BASE).SPLIT_ADAPTERS ?? [];
+assert(
+  baseSplitAdapters.length === 4,
+  "Base split allowlist contains only the four readable router adapters",
+  `got ${baseSplitAdapters.length}`,
+);
+assert(
+  getChainConfig(CHAIN_IDS.BASE).SPLIT_MAX_CONCURRENT_QUERIES === 2,
+  "Base split quoting uses the conservative chain-specific concurrency limit",
+);
+
+const splitLiquidityHubs: Record<number, string[]> = {
+  [CHAIN_IDS.ARBITRUM]: [
+    "0x82af49447d8a07e3bd95bd0d56f35241523fbab1",
+    "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+    "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9",
+  ],
+  [CHAIN_IDS.OPTIMISM]: [
+    "0x4200000000000000000000000000000000000006",
+    "0x0b2c639c533813f4aa9d7837caf62653d097ff85",
+    "0x94b008aa00579c1307b0ef2c499ad98a8ce58e58",
+  ],
+  [CHAIN_IDS.BASE]: [
+    "0x4200000000000000000000000000000000000006",
+    "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+    "0xd9aaec86b65d86f6a7b5b1b0c42ffa531710b6ca",
+  ],
+};
+for (const [chainIdRaw, expected] of Object.entries(splitLiquidityHubs)) {
+  const configured = getChainConfig(Number(chainIdRaw)).SPLIT_BRIDGE_TOKENS ?? [];
+  assert(
+    configured.map((address) => address.toLowerCase()).join(",") === expected.join(","),
+    `chain ${chainIdRaw} has the expected ordered split liquidity hubs`,
+  );
+}
+
 // ─── Router creation ─────────────────────────────────────────────────────────
 
 console.log("\n─── Router creation ───");

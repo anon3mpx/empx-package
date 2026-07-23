@@ -284,6 +284,8 @@ export function compareSplitEconomics(
       netSplitMinimum,
     ),
     netSavingsBps,
-    beneficial: netSplitMinimum > 0n && netSavingsBps >= input.minSavingsBps,
+    beneficial:
+      netSplitMinimum > netSingleMinimum
+      && netSavingsBps >= input.minSavingsBps,
   };
 }

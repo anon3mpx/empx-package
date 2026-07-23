@@ -11,6 +11,10 @@ export interface ChainInfo {
   STABLE_TOKENS: string[]; TRUSTED_TOKENS: string[]; ADAPTERS: string[];
   /** Chain-specific adapter allowlist used only by split-route discovery. */
   SPLIT_ADAPTERS?: string[];
+  /** Ordered high-liquidity intermediary tokens used by split-route discovery. */
+  SPLIT_BRIDGE_TOKENS?: string[];
+  /** Conservative chain-specific cap for concurrent split quote work. */
+  SPLIT_MAX_CONCURRENT_QUERIES?: number;
   /** EmpsealMulticallRouter address — only populated where deployed.
    *  Required for split routing.  When absent, the SDK falls back to
    *  single-route quotes for that chain. */

@@ -197,6 +197,30 @@ async function run(): Promise<void> {
   assertEqual(grossWinner.beneficial, false, "gross winner loses after gas");
   assertEqual(grossWinner.netSavingsBps < 0, true, "negative net savings");
 
+  const subBpsLoss = compareSplitEconomics({
+    gasQuote: {
+      gasPriceWei: "0",
+      singleGasUnits: "0",
+      splitGasUnits: "0",
+      singleGasCostWei: "0",
+      splitGasCostWei: "0",
+      singleGasCostTokenOut: "0",
+      splitGasCostTokenOut: "0",
+    },
+    singleGrossOutput: 1_000_000n,
+    singleMinimumOutput: 1_000_000n,
+    splitGrossOutput: 999_999n,
+    splitMinimumOutput: 999_999n,
+    minSavingsBps: 0,
+  });
+
+  assertEqual(subBpsLoss.netSavingsBps, 0, "sub-bps loss truncates to zero bps");
+  assertEqual(
+    subBpsLoss.beneficial,
+    false,
+    "zero savings threshold still requires split net output to beat single",
+  );
+
   console.log("splitEconomics: gas conversion and net comparison tests passed");
 }
 

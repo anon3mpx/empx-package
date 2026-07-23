@@ -2,6 +2,13 @@ import { ethers, type Provider } from "ethers";
 import type { ChainConfig, PathResult } from "../types.js";
 import { validateSplitRoute } from "./splitSafety.js";
 
+export interface SplitAdapterQuery {
+  amountIn: bigint;
+  tokenIn: string;
+  tokenOut: string;
+  adapterIndex: number;
+}
+
 export interface SplitRouteReader {
   getBlockNumber(): Promise<number>;
   getAdaptersCount(blockTag: number): Promise<number>;
@@ -15,6 +22,11 @@ export interface SplitRouteReader {
     adapterIndex: number,
     blockTag: number,
   ): Promise<bigint>;
+  /** Optional provider-level batch path. Null marks a failed individual call. */
+  queryAdapters?(
+    queries: SplitAdapterQuery[],
+    blockTag: number,
+  ): Promise<Array<bigint | null>>;
 }
 
 export interface RegistryDrift {
@@ -103,8 +115,15 @@ function difference(left: string[], right: string[]): string[] {
   return left.filter((entry) => !rightSet.has(entry));
 }
 
+const MULTICALL3_ADDRESS = "0xcA11bde05977b3631167028862bE2a173976CA11";
+const MULTICALL3_ABI = [
+  "function aggregate3(tuple(address target,bool allowFailure,bytes callData)[] calls) payable returns (tuple(bool success,bytes returnData)[] returnData)",
+];
+const batchedReaders = new WeakSet<SplitRouteReader>();
+
 class OnchainSplitRouteReader implements SplitRouteReader {
   private readonly contract: ethers.Contract;
+  private readonly multicall: ethers.Contract;
 
   constructor(
     private readonly provider: Provider,
@@ -118,6 +137,7 @@ class OnchainSplitRouteReader implements SplitRouteReader {
       chainConfig.routerAbi as ethers.InterfaceAbi,
       provider,
     );
+    this.multicall = new ethers.Contract(MULTICALL3_ADDRESS, MULTICALL3_ABI, provider);
   }
 
   getBlockNumber(): Promise<number> {
@@ -155,13 +175,198 @@ class OnchainSplitRouteReader implements SplitRouteReader {
       { blockTag },
     ));
   }
+
+  async queryAdapters(
+    queries: SplitAdapterQuery[],
+    blockTag: number,
+  ): Promise<Array<bigint | null>> {
+    if (queries.length === 0) return [];
+    const calls = queries.map((query) => ({
+      target: this.contract.target,
+      allowFailure: true,
+      callData: this.contract.interface.encodeFunctionData("queryAdapter", [
+        query.amountIn,
+        query.tokenIn,
+        query.tokenOut,
+        query.adapterIndex,
+      ]),
+    }));
+    const results = await this.multicall["aggregate3"].staticCall(
+      calls,
+      { blockTag },
+    ) as Array<{ success: boolean; returnData: string }>;
+    if (results.length !== queries.length) {
+      throw new Error("splitRouteEnumerator: multicall result length mismatch");
+    }
+    return results.map((result) => {
+      if (!result.success) return null;
+      try {
+        return BigInt(
+          this.contract.interface.decodeFunctionResult(
+            "queryAdapter",
+            result.returnData,
+          )[0],
+        );
+      } catch {
+        return null;
+      }
+    });
+  }
+}
+
+/**
+ * Coalesces concurrent adapter reads and retries rejected RPC batches in
+ * progressively smaller groups. A final singleton failure falls back to the
+ * reader's original direct query path.
+ */
+export function createBatchedSplitRouteReader(
+  reader: SplitRouteReader,
+  maxBatchSize = 16,
+): SplitRouteReader {
+  if (batchedReaders.has(reader) || reader.queryAdapters === undefined) return reader;
+  if (!Number.isInteger(maxBatchSize) || maxBatchSize < 1) {
+    throw new Error("splitRouteEnumerator: maxBatchSize must be a positive integer");
+  }
+
+  const directFallback = async (
+    query: SplitAdapterQuery,
+    blockTag: number,
+  ): Promise<bigint | null> => {
+    try {
+      return await reader.queryAdapter(
+        query.amountIn,
+        query.tokenIn,
+        query.tokenOut,
+        query.adapterIndex,
+        blockTag,
+      );
+    } catch {
+      return null;
+    }
+  };
+
+  const executeBatch = async (
+    queries: SplitAdapterQuery[],
+    blockTag: number,
+  ): Promise<Array<bigint | null>> => {
+    if (queries.length === 0) return [];
+    try {
+      const results = await reader.queryAdapters!(queries, blockTag);
+      if (results.length !== queries.length) {
+        throw new Error("splitRouteEnumerator: batch result length mismatch");
+      }
+      const failedIndexes = results
+        .map((result, index) => result === null ? index : -1)
+        .filter((index) => index >= 0);
+      if (failedIndexes.length === 0) return results;
+      if (queries.length === 1) {
+        return [await directFallback(queries[0], blockTag)];
+      }
+      const failedQueries = failedIndexes.map((index) => queries[index]);
+      const retried = failedQueries.length === queries.length
+        ? await retrySmaller(queries, blockTag)
+        : await executeBatch(failedQueries, blockTag);
+      const merged = [...results];
+      failedIndexes.forEach((resultIndex, retryIndex) => {
+        merged[resultIndex] = retried[retryIndex];
+      });
+      return merged;
+    } catch {
+      if (queries.length === 1) {
+        return [await directFallback(queries[0], blockTag)];
+      }
+      return retrySmaller(queries, blockTag);
+    }
+  };
+
+  const retrySmaller = async (
+    queries: SplitAdapterQuery[],
+    blockTag: number,
+  ): Promise<Array<bigint | null>> => {
+    const midpoint = Math.ceil(queries.length / 2);
+    const left = await executeBatch(queries.slice(0, midpoint), blockTag);
+    const right = await executeBatch(queries.slice(midpoint), blockTag);
+    return [...left, ...right];
+  };
+
+  const queryAdapters = async (
+    queries: SplitAdapterQuery[],
+    blockTag: number,
+  ): Promise<Array<bigint | null>> => {
+    const results: Array<bigint | null> = [];
+    for (let offset = 0; offset < queries.length; offset += maxBatchSize) {
+      results.push(...await executeBatch(
+        queries.slice(offset, offset + maxBatchSize),
+        blockTag,
+      ));
+    }
+    return results;
+  };
+
+  type PendingQuery = {
+    query: SplitAdapterQuery;
+    blockTag: number;
+    resolve: (amountOut: bigint) => void;
+    reject: (error: Error) => void;
+  };
+  const pending: PendingQuery[] = [];
+  let flushScheduled = false;
+  const flush = async (): Promise<void> => {
+    flushScheduled = false;
+    const queued = pending.splice(0);
+    const byBlock = new Map<number, PendingQuery[]>();
+    for (const item of queued) {
+      const group = byBlock.get(item.blockTag) ?? [];
+      group.push(item);
+      byBlock.set(item.blockTag, group);
+    }
+    await Promise.all([...byBlock.entries()].map(async ([blockTag, group]) => {
+      const outputs = await queryAdapters(group.map((item) => item.query), blockTag);
+      outputs.forEach((output, index) => {
+        if (output === null) {
+          group[index].reject(new Error("splitRouteEnumerator: adapter query failed"));
+        } else {
+          group[index].resolve(output);
+        }
+      });
+    }));
+  };
+
+  const wrapped: SplitRouteReader = {
+    getBlockNumber: () => reader.getBlockNumber(),
+    getAdaptersCount: (blockTag) => reader.getAdaptersCount(blockTag),
+    getAdapter: (index, blockTag) => reader.getAdapter(index, blockTag),
+    getTrustedTokensCount: (blockTag) => reader.getTrustedTokensCount(blockTag),
+    getTrustedToken: (index, blockTag) => reader.getTrustedToken(index, blockTag),
+    queryAdapters,
+    queryAdapter: (
+      amountIn,
+      tokenIn,
+      tokenOut,
+      adapterIndex,
+      blockTag,
+    ) => new Promise<bigint>((resolve, reject) => {
+      pending.push({
+        query: { amountIn, tokenIn, tokenOut, adapterIndex },
+        blockTag,
+        resolve,
+        reject,
+      });
+      if (!flushScheduled) {
+        flushScheduled = true;
+        queueMicrotask(() => void flush());
+      }
+    }),
+  };
+  batchedReaders.add(wrapped);
+  return wrapped;
 }
 
 export function createOnchainSplitRouteReader(
   provider: Provider,
   chainConfig: ChainConfig,
 ): SplitRouteReader {
-  return new OnchainSplitRouteReader(provider, chainConfig);
+  return createBatchedSplitRouteReader(new OnchainSplitRouteReader(provider, chainConfig));
 }
 
 export async function quoteSplitRouteAtAmount(
@@ -370,7 +575,9 @@ export async function enumerateSplitRoutes(
     throw new Error(`splitRouteEnumerator: maxSteps must be between 1 and 4: ${maxSteps}`);
   }
 
-  const maxConcurrentQueries = options.maxConcurrentQueries ?? 4;
+  const maxConcurrentQueries = options.maxConcurrentQueries
+    ?? chainConfig.SPLIT_MAX_CONCURRENT_QUERIES
+    ?? 4;
   const maxAdapterQueries = options.maxAdapterQueries ?? 256;
   const topAdaptersPerHop = options.topAdaptersPerHop ?? 2;
   const maxRoutes = options.maxRoutes ?? 24;
@@ -391,7 +598,9 @@ export async function enumerateSplitRoutes(
     throw new Error("splitRouteEnumerator: tokenIn and tokenOut must differ");
   }
 
-  const reader = options.reader ?? createOnchainSplitRouteReader(provider, chainConfig);
+  const reader = createBatchedSplitRouteReader(
+    options.reader ?? createOnchainSplitRouteReader(provider, chainConfig),
+  );
   const blockNumber = options.blockNumber ?? await reader.getBlockNumber();
   const registry = await readRegistry(
     reader,
@@ -410,17 +619,21 @@ export async function enumerateSplitRoutes(
   if (eligibleAdapterIndexes.length === 0) {
     throw new Error("splitRouteEnumerator: no whitelisted split adapters are deployed");
   }
+  const configuredBridgeTokens = chainConfig.SPLIT_BRIDGE_TOKENS;
   const bridgeTokens = uniqueAddresses(
-    [
+    configuredBridgeTokens ?? [
       chainConfig.WRAPPED_NATIVE,
       chainConfig.USD_STABLE,
       ...(chainConfig.STABLE_TOKENS ?? []),
       ...registry.trustedTokens,
     ],
-    "candidateTokens",
+    configuredBridgeTokens === undefined ? "candidateTokens" : "splitBridgeTokens",
   ).filter((token) =>
     token !== normalizedTokenIn && token !== normalizedTokenOut
-  ).slice(0, 2);
+  );
+  if (configuredBridgeTokens === undefined) {
+    bridgeTokens.splice(2);
+  }
 
   const diagnostics: SplitRouteDiagnostics = {
     adapterQueries: 0,
@@ -448,39 +661,62 @@ export async function enumerateSplitRoutes(
       diagnostics.queryBudgetExhausted = true;
     }
 
-    const quotes = await mapWithConcurrency(
-      adapterIndexes,
-      maxConcurrentQueries,
-      async (adapterIndex): Promise<AdapterHopQuote | null> => {
-        try {
-          const amountOut = await reader.queryAdapter(
-            currentAmount,
-            currentToken,
-            nextToken,
-            adapterIndex,
-            blockNumber,
-          );
-          if (amountOut <= BigInt(0)) {
-            diagnostics.zeroQuotes++;
+    const batchQueries = adapterIndexes.map((adapterIndex) => ({
+      amountIn: currentAmount,
+      tokenIn: currentToken,
+      tokenOut: nextToken,
+      adapterIndex,
+    }));
+    const batchOutputs = reader.queryAdapters === undefined
+      ? undefined
+      : await reader.queryAdapters(batchQueries, blockNumber);
+    const quotes = batchOutputs === undefined
+      ? await mapWithConcurrency(
+        adapterIndexes,
+        maxConcurrentQueries,
+        async (adapterIndex): Promise<AdapterHopQuote | null> => {
+          try {
+            return toHopQuote(adapterIndex, await reader.queryAdapter(
+              currentAmount,
+              currentToken,
+              nextToken,
+              adapterIndex,
+              blockNumber,
+            ));
+          } catch {
+            diagnostics.adapterFailures++;
             return null;
           }
-          const adapter = registry.adapters[adapterIndex];
-          const pair = [currentToken, nextToken].sort().join(":");
-          return {
-            adapter,
-            adapterIndex,
-            tokenIn: currentToken,
-            tokenOut: nextToken,
-            amountIn: currentAmount.toString(),
-            amountOut: amountOut.toString(),
-            sourceId: `${adapter}|${pair}`,
-          };
-        } catch {
+        },
+      )
+      : batchOutputs.map((amountOut, index) => {
+        if (amountOut === null) {
           diagnostics.adapterFailures++;
           return null;
         }
-      },
-    );
+        return toHopQuote(adapterIndexes[index], amountOut);
+      });
+
+    function toHopQuote(
+      adapterIndex: number,
+      amountOut: bigint,
+    ): AdapterHopQuote | null {
+      if (amountOut <= BigInt(0)) {
+        diagnostics.zeroQuotes++;
+        return null;
+      }
+      const adapter = registry.adapters[adapterIndex];
+      const pair = [currentToken, nextToken].sort().join(":");
+      return {
+        adapter,
+        adapterIndex,
+        tokenIn: currentToken,
+        tokenOut: nextToken,
+        amountIn: currentAmount.toString(),
+        amountOut: amountOut.toString(),
+        sourceId: `${adapter}|${pair}`,
+      };
+    }
 
     return quotes
       .filter((quote): quote is AdapterHopQuote => quote !== null)
@@ -521,16 +757,16 @@ export async function enumerateSplitRoutes(
     });
   }
 
-  if (discovered.size < 2 && maxSteps > 1) {
+  if (maxSteps > 1) {
     for (const bridgeToken of bridgeTokens) {
-      if (diagnostics.queryBudgetExhausted || discovered.size >= maxRoutes) break;
+      if (diagnostics.queryBudgetExhausted) break;
       const firstHops = await quoteHop(
         amountIn,
         normalizedTokenIn,
         bridgeToken,
       );
       for (const firstHop of firstHops) {
-        if (diagnostics.queryBudgetExhausted || discovered.size >= maxRoutes) break;
+        if (diagnostics.queryBudgetExhausted) break;
         const secondHops = await quoteHop(
           BigInt(firstHop.amountOut),
           bridgeToken,

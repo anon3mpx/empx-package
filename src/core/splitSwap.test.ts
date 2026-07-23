@@ -304,6 +304,7 @@ const ECONOMICS_UNAVAILABLE_SPLIT: SplitResult = {
 const ENUMERATION_UNAVAILABLE_SPLIT: SplitResult = {
   ...LOSING_SPLIT,
   selectionReason: "ROUTE_ENUMERATION_UNAVAILABLE",
+  routeEnumerationError: "configured split adapter index 16 reverted",
 };
 
 const FIRST_PORTFOLIO: SplitPortfolio = {
@@ -971,7 +972,8 @@ async function main(): Promise<void> {
       ),
       (error) => error instanceof EmpxError
         && error.code === ERROR_CODES.SPLIT_UNAVAILABLE
-        && error.context.selectionReason === "ROUTE_ENUMERATION_UNAVAILABLE",
+        && error.context.selectionReason === "ROUTE_ENUMERATION_UNAVAILABLE"
+        && error.context.routeEnumerationError === "configured split adapter index 16 reverted",
       "executable enumeration gate",
     );
     await assertRejects(
@@ -981,7 +983,8 @@ async function main(): Promise<void> {
       ),
       (error) => error instanceof EmpxError
         && error.code === ERROR_CODES.SPLIT_UNAVAILABLE
-        && error.context.selectionReason === "ROUTE_ENUMERATION_UNAVAILABLE",
+        && error.context.selectionReason === "ROUTE_ENUMERATION_UNAVAILABLE"
+        && error.context.routeEnumerationError === "configured split adapter index 16 reverted",
       "quote enumeration gate",
     );
   });

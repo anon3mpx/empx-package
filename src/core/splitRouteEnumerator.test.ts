@@ -4,6 +4,12 @@ import { ETH_ROUTER_ABI } from "./abi.js";
 
 type EnumeratorModule = typeof import("./splitRouteEnumerator.js");
 type SplitRouteReader = import("./splitRouteEnumerator.js").SplitRouteReader;
+type SplitAdapterQuery = {
+  amountIn: bigint;
+  tokenIn: string;
+  tokenOut: string;
+  adapterIndex: number;
+};
 
 const TOKEN_IN = "0x0000000000000000000000000000000000000001";
 const TOKEN_OUT = "0x0000000000000000000000000000000000000002";
@@ -52,6 +58,7 @@ class FakeReader implements SplitRouteReader {
   readonly trustedTokens = [MID_A, MID_B];
   readonly calls: Array<{ method: string; blockTag: number }> = [];
   readonly quoteCalls: string[] = [];
+  readonly batchSizes: number[] = [];
   readonly quotes = new Map<string, bigint>();
   readonly failingAdapters = new Set<number>();
   registryConcurrencyLimit: number | undefined;
@@ -162,6 +169,26 @@ class FakeReader implements SplitRouteReader {
     }
     return this.quotes.get(key) ?? 0n;
   }
+
+  async queryAdapters(
+    queries: SplitAdapterQuery[],
+    blockTag: number,
+  ): Promise<Array<bigint | null>> {
+    this.batchSizes.push(queries.length);
+    return Promise.all(queries.map(async (query) => {
+      try {
+        return await this.queryAdapter(
+          query.amountIn,
+          query.tokenIn,
+          query.tokenOut,
+          query.adapterIndex,
+          blockTag,
+        );
+      } catch {
+        return null;
+      }
+    }));
+  }
 }
 
 async function loadEnumerator(): Promise<Partial<EnumeratorModule>> {
@@ -203,6 +230,7 @@ async function main(): Promise<void> {
   assert.deepEqual(result.registry.adapters, reader.adapters);
   assert.deepEqual(result.registry.trustedTokens, reader.trustedTokens);
   assert.equal(result.diagnostics.adapterFailures > 0, true);
+  assert.equal(reader.batchSizes.length > 0, true, "adapter discovery uses batched quotes");
   assert.equal(reader.maxActiveQueries <= 2, true, "concurrency is bounded");
   assert.equal(
     reader.calls.every((call) => call.blockTag === reader.blockNumber),
@@ -308,12 +336,52 @@ async function main(): Promise<void> {
     "both direct adapter routes are retained",
   );
   assert.equal(
-    directReader.quoteCalls.every((key) => {
+    directReader.quoteCalls.some((key) => {
       const [, tokenIn, tokenOut] = key.split("|");
-      return tokenIn === TOKEN_IN && tokenOut === TOKEN_OUT;
+      return tokenIn === TOKEN_IN && tokenOut !== TOKEN_OUT;
     }),
     true,
-    "two direct routes stop discovery before bridge-token queries",
+    "bridge-token discovery still runs when two direct routes exist",
+  );
+  assert.equal(
+    directFirst.routes.some((route) => route.path.length > 2),
+    true,
+    "direct and bridge routes compete in the same ranked candidate set",
+  );
+
+  const configuredHubReader = new FakeReader();
+  const configuredHubs = await enumerateSplitRoutes(
+    {} as never,
+    {
+      ...CHAIN,
+      SPLIT_BRIDGE_TOKENS: [TOKEN_IN, TOKEN_OUT, MID_B],
+    } as ChainConfig,
+    1000n,
+    TOKEN_IN,
+    TOKEN_OUT,
+    3,
+    {
+      reader: configuredHubReader,
+      maxAdapterQueries: 40,
+      maxConcurrentQueries: 2,
+      topAdaptersPerHop: 2,
+      maxRoutes: 10,
+    },
+  );
+  assert.equal(
+    configuredHubs.routes.some((route) => route.path.includes(MID_B)),
+    true,
+    "configured liquidity hub is explored",
+  );
+  assert.equal(
+    configuredHubs.routes.some((route) => route.path.includes(MID_A)),
+    false,
+    "unconfigured trusted tokens are not explored as liquidity hubs",
+  );
+  assert.equal(
+    configuredHubReader.quoteCalls.some((key) => key.toLowerCase().includes(MID_A)),
+    false,
+    "input/output hubs are excluded and the configured list controls bridge queries",
   );
 
   const whitelistReader = new FakeReader();
@@ -392,8 +460,8 @@ async function main(): Promise<void> {
   );
   assert.equal(
     budgeted.diagnostics.queryBudgetExhausted,
-    false,
-    "direct-route success can finish before exhausting the budget",
+    true,
+    "bridge exploration respects and reports the shared query budget",
   );
 
   const emptyReader = new FakeReader();
@@ -429,6 +497,81 @@ async function main(): Promise<void> {
       },
     ),
     /all adapter queries failed/i,
+  );
+
+  assert.equal(
+    typeof (module as Partial<EnumeratorModule> & { createBatchedSplitRouteReader?: unknown })
+      .createBatchedSplitRouteReader,
+    "function",
+    "batched split reader must be exported",
+  );
+  const { createBatchedSplitRouteReader } = module as EnumeratorModule & {
+    createBatchedSplitRouteReader: (
+      reader: SplitRouteReader,
+      maxBatchSize?: number,
+    ) => SplitRouteReader;
+  };
+
+  const microbatchReader = new FakeReader();
+  const microbatched = createBatchedSplitRouteReader(microbatchReader, 8);
+  const microbatchOutputs = await Promise.all([
+    microbatched.queryAdapter(1000n, TOKEN_IN, TOKEN_OUT, 0, 123456),
+    microbatched.queryAdapter(1000n, TOKEN_IN, MID_A, 0, 123456),
+    microbatched.queryAdapter(1000n, TOKEN_IN, MID_B, 0, 123456),
+  ]);
+  assert.deepEqual(microbatchOutputs, [900n, 990n, 980n]);
+  assert.deepEqual(
+    microbatchReader.batchSizes,
+    [3],
+    "concurrent allocation re-quotes are coalesced into one RPC batch",
+  );
+
+  class BatchLimitedReader extends FakeReader {
+    activeBatches = 0;
+    maxActiveBatches = 0;
+
+    override async queryAdapters(
+      queries: SplitAdapterQuery[],
+      blockTag: number,
+    ): Promise<Array<bigint | null>> {
+      this.batchSizes.push(queries.length);
+      this.activeBatches++;
+      this.maxActiveBatches = Math.max(this.maxActiveBatches, this.activeBatches);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        if (queries.length > 1) throw new Error("RPC batch payload too large");
+        const query = queries[0];
+        return [await this.queryAdapter(
+          query.amountIn,
+          query.tokenIn,
+          query.tokenOut,
+          query.adapterIndex,
+          blockTag,
+        )];
+      } finally {
+        this.activeBatches--;
+      }
+    }
+  }
+
+  const limitedReader = new BatchLimitedReader();
+  const retried = createBatchedSplitRouteReader(limitedReader, 8);
+  const retryOutputs = await Promise.all([
+    retried.queryAdapter(1000n, TOKEN_IN, TOKEN_OUT, 0, 123456),
+    retried.queryAdapter(1000n, TOKEN_IN, MID_A, 0, 123456),
+    retried.queryAdapter(1000n, TOKEN_IN, MID_B, 0, 123456),
+  ]);
+  assert.deepEqual(retryOutputs, [900n, 990n, 980n]);
+  assert.equal(limitedReader.batchSizes[0], 3, "retry begins with the full batch");
+  assert.equal(
+    limitedReader.batchSizes.some((size) => size > 1 && size < 3),
+    true,
+    "failed batch is retried at a smaller size",
+  );
+  assert.equal(
+    limitedReader.maxActiveBatches,
+    1,
+    "smaller-batch retries do not fan out concurrent RPC requests",
   );
 
   console.log("splitRouteEnumerator: registry, routing, and budget tests passed");
