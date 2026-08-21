@@ -203,8 +203,31 @@ export type { WagmiTransactionRequest } from "./adapters/wagmi.js";
 
 export { findBestSplitRouting } from "./core/splitSolver.js";
 export type {
-  SplitLeg, SplitResult, SplitSolverOptions,
+  SplitLeg, SplitPortfolio, SplitResult, SplitSolverOptions,
 } from "./core/splitSolver.js";
+
+export {
+  compareSplitEconomics,
+  quoteSplitGasCosts,
+  SPLIT_ECONOMICS_ERROR_CODES,
+  SplitEconomicsError,
+} from "./core/splitEconomics.js";
+export type {
+  CompareSplitEconomicsInput,
+  QuoteNativeCostInTokenOut,
+  SplitEconomicsDependencies,
+  SplitGasCostQuote,
+  SplitGasCostQuoteInput,
+} from "./core/splitEconomics.js";
+
+export {
+  extractSplitRevertReason,
+  validateSplitExecution,
+} from "./core/splitSimulation.js";
+export type {
+  SplitSimulationDependencies,
+  SplitSimulationInput,
+} from "./core/splitSimulation.js";
 
 export {
   buildSplitMultiSwapCalldata,
@@ -241,6 +264,10 @@ export type {
   SplitSwapOptions,
   SplitSwapLegResult,
   SplitSwapResult,
+  SplitQuoteResult,
+  RouteEconomicsMetadata,
+  SplitEconomicsMetadata,
+  SplitValidationResult,
   QuoteUSDResult,
   AffiliateConfig,
   AffiliateEarning,

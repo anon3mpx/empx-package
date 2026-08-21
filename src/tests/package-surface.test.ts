@@ -22,6 +22,8 @@ const requiredRootExports = [
   "toViemTransaction",
   "toWagmiTransaction",
   "buildSplitMultiSwapWithIntegratorCalldata",
+  "quoteSplitGasCosts",
+  "validateSplitExecution",
 ] as const;
 
 for (const key of requiredRootExports) {
@@ -40,6 +42,8 @@ for (const key of requiredToolSchemas) {
 
 const splitRouter = root.createRouter(root.CHAIN_IDS.BASE);
 assert.equal(typeof splitRouter.splitSwap, "function");
+assert.equal(typeof splitRouter.quoteSplitSwap, "function");
+assert.equal(typeof splitRouter.validateSplitSwap, "function");
 assert.equal(typeof splitRouter.checkSplitAllowance, "function");
 assert.equal(typeof splitRouter.getSplitApprovalCalldataForAmount, "function");
 
