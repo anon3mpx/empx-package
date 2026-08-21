@@ -6,6 +6,7 @@ import type {
   CalldataResult, SwapResult, QuoteUSDResult, AffiliateConfig,
   AffiliateEarning, RouterConfig, FeeResolutionContext, ProviderInput,
   BatchRouterConfig, SplitSwapOptions,
+  SplitSwapResult,
 } from "./types.js";
 import { ERROR_CODES } from "./types.js";
 import { getChainConfig, getSupportedChainIds, stripRouterAbi } from "./chains/index.js";
@@ -29,14 +30,18 @@ import {
 } from "./core/quotes.js";
 import { ERC20_ABI } from "./core/abi.js";
 import { EmpxError } from "./core/errors.js";
-import { prepareSplitSwap } from "./core/splitSwap.js";
+import {
+  prepareSplitQuote,
+  prepareSplitSwap,
+  validatePreparedSplitSwap,
+} from "./core/splitSwap.js";
 import {
   validateTradeParams, validateAffiliateConfig,
   assertQuoteNotExpired, isValidAddress,
 } from "./core/validators.js";
 
-const SDK_VERSION = "2.2.0";
-const QUOTE_TTL_MS = 30_000;
+const SDK_VERSION = "2.4.0";
+const QUOTE_TTL_MS = 60_000;
 
 // ─── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -472,6 +477,71 @@ function createSingleRouter(
           },
         },
       );
+    },
+
+    async quoteSplitSwap(
+      amountIn: string | bigint,
+      tokenIn: string,
+      tokenOut: string,
+      toAddress: string,
+      options: SplitSwapOptions = {},
+    ) {
+      const feeBps = getFeeBps(options.feeContext, tokenIn, tokenOut);
+      const affiliateFeeBps = affiliateConfig
+        ? affiliateAbsoluteBps(feeBps, affiliateConfig.feeBps).toString()
+        : "0";
+
+      return prepareSplitQuote(
+        {
+          amountIn,
+          tokenIn,
+          tokenOut,
+          recipient: toAddress,
+          options,
+        },
+        {
+          provider: _provider,
+          chainConfig,
+          feeBps,
+          affiliateFeeBps,
+          sdkVersion: SDK_VERSION,
+          integratorId,
+          singleFallback: async (solverResult) => {
+            const solverLeg = solverResult?.routing === "single"
+              ? solverResult.legs[0]
+              : undefined;
+            if (solverLeg && !hasTokenCycle(solverLeg.path.path)) {
+              const tradeInfo = buildTradeInfo(
+                solverLeg.path,
+                options.slippageBps ?? 200,
+                feeBps,
+                amountIn,
+              );
+              return {
+                tradeInfo,
+                calldata: buildSwapCalldata(tradeInfo, toAddress),
+                swapType: "ERC20ToERC20" as const,
+              };
+            }
+            return router.swap(
+              amountIn,
+              tokenIn,
+              tokenOut,
+              toAddress,
+              options.maxSteps ?? 3,
+              options.slippageBps ?? 200,
+              options.feeContext,
+            );
+          },
+        },
+      );
+    },
+
+    validateSplitSwap(prepared: SplitSwapResult, sender: string) {
+      return validatePreparedSplitSwap(prepared, sender, {
+        provider: _provider,
+        chainConfig,
+      });
     },
 
     checkSplitAllowance(tokenAddress, ownerAddress, requiredAmount) {

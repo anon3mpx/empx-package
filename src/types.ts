@@ -9,10 +9,18 @@ export interface ChainInfo {
   ROUTER_ADDRESS: string; NATIVE_ADDRESS: string; WRAPPED_NATIVE: string;
   USD_STABLE: string; USD_STABLE_DECIMALS: number;
   STABLE_TOKENS: string[]; TRUSTED_TOKENS: string[]; ADAPTERS: string[];
+  /** Chain-specific adapter allowlist used only by split-route discovery. */
+  SPLIT_ADAPTERS?: string[];
+  /** Ordered high-liquidity intermediary tokens used by split-route discovery. */
+  SPLIT_BRIDGE_TOKENS?: string[];
+  /** Conservative chain-specific cap for concurrent split quote work. */
+  SPLIT_MAX_CONCURRENT_QUERIES?: number;
   /** EmpsealMulticallRouter address — only populated where deployed.
    *  Required for split routing.  When absent, the SDK falls back to
    *  single-route quotes for that chain. */
   MULTICALL_ROUTER_ADDRESS?: string;
+  /** True only after this exact chain deployment passes fork and live gates. */
+  SPLIT_EXECUTION_ENABLED?: boolean;
 }
 
 export interface ChainConfig extends ChainInfo { routerAbi: object[]; }
@@ -45,6 +53,10 @@ export interface SplitSwapOptions {
   slippageBps?: number;
   maxSplits?: number;
   minSavingsBps?: number;
+  /** Maximum wall-clock time spent searching for a split. Default: 10000ms. */
+  splitSearchTimeoutMs?: number;
+  /** Sender used for balance, allowance, full-batch call, and gas validation. */
+  sender?: string;
   feeContext?: FeeResolutionContext;
 }
 export interface SplitSwapLegResult {
@@ -55,13 +67,58 @@ export interface SplitSwapLegResult {
   minAmountOut: string;
   path: string[];
   adapters: string[];
+  routeId?: string;
+  sourceIds?: string[];
+}
+export interface RouteEconomicsMetadata {
+  grossOutput: string;
+  minimumOutput: string;
+  /** Estimated execution gas units, not wei. */
+  gasUnits: string;
+  gasCostWei: string;
+  gasCostTokenOut: string;
+  netMinimumOutput: string;
+}
+export interface SplitEconomicsMetadata {
+  gasPriceWei: string;
+  single: RouteEconomicsMetadata;
+  split: RouteEconomicsMetadata;
+  netSavingsBps: number;
+  beneficial: boolean;
+}
+export interface SplitValidationResult {
+  valid: true;
+  sender: string;
+  target: string;
+  gasEstimate: string;
+  quoteBlock: number;
+  validUntil: number;
+  validatedAtBlock: number;
+  validatedAt: number;
 }
 export interface SplitSwapResult extends SwapResult {
   routing: "single" | "split";
   splits?: SplitSwapLegResult[];
   splitSavingsBps?: number;
+  economics?: SplitEconomicsMetadata;
+  validation?: SplitValidationResult;
   /** ERC-20 spender for this prepared route. Present for split execution. */
   approvalTarget?: string;
+  quoteBlock?: number;
+}
+export interface SplitQuoteResult {
+  routing: "single" | "split";
+  tradeInfo: TradeInfo;
+  splits?: SplitSwapLegResult[];
+  splitSavingsBps?: number;
+  economics?: SplitEconomicsMetadata;
+  approvalTarget: string;
+  approvalRequired: boolean;
+  quoteBlock?: number;
+  quotedAt: number;
+  validUntil: number;
+  executable: false;
+  validationStatus: "not_validated";
 }
 export interface ExecuteSwapResult extends SwapResult { hash: string; receipt: unknown; }
 export interface QuoteUSDResult { usd: number; pricePerToken: number; decimals: number; humanAmount: number; }
@@ -108,6 +165,9 @@ export const ERROR_CODES = {
   PRICE_FETCH_FAILED: "PRICE_FETCH_FAILED",
   SPLIT_UNAVAILABLE: "SPLIT_UNAVAILABLE",
   SPLIT_NOT_BENEFICIAL: "SPLIT_NOT_BENEFICIAL",
+  SPLIT_VALIDATION_REQUIRED: "SPLIT_VALIDATION_REQUIRED",
+  SPLIT_SIMULATION_FAILED: "SPLIT_SIMULATION_FAILED",
+  SPLIT_STALE: "SPLIT_STALE",
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];
@@ -164,6 +224,8 @@ export interface EmpxRouter {
   getApprovalCalldata(tokenAddress: string, amount?: string | bigint): CalldataResult;
   getApprovalCalldataForAmount(tokenAddress: string, options: ApprovalCalldataOptions): CalldataResult;
   splitSwap(amountIn: string | bigint, tokenIn: string, tokenOut: string, toAddress: string, options?: SplitSwapOptions): Promise<SplitSwapResult>;
+  quoteSplitSwap(amountIn: string | bigint, tokenIn: string, tokenOut: string, toAddress: string, options?: SplitSwapOptions): Promise<SplitQuoteResult>;
+  validateSplitSwap(prepared: SplitSwapResult, sender: string): Promise<SplitValidationResult>;
   checkSplitAllowance(tokenAddress: string, ownerAddress: string, requiredAmount: string | bigint): Promise<AllowanceResult>;
   getSplitApprovalCalldata(tokenAddress: string, amount?: string | bigint): CalldataResult;
   getSplitApprovalCalldataForAmount(tokenAddress: string, options: ApprovalCalldataOptions): CalldataResult;

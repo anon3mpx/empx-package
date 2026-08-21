@@ -1,6 +1,6 @@
 {
   "name": "empx-swap-sdk",
-  "version": "2.2.0",
+  "version": "2.4.0",
   "description": "Multi-chain DEX swap SDK — TypeScript-native, AI-agent-first, with dual on-chain + off-chain affiliate models",
   "type": "commonjs",
   "main": "./dist/cjs/index.js",
@@ -57,6 +57,9 @@
     }
   },
   "scripts": {
+    "patch": "npm version patch",
+    "minor": "npm version minor",
+    "major": "npm version major",
     "build": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.cjs.json && tsc -p tsconfig.esm.json && node scripts/copy-assets.mjs && node scripts/write-esm-package.mjs && node scripts/fix-esm-json-imports.mjs",
     "typecheck": "tsc --noEmit",
     "test": "tsx src/tests/smoke.test.ts",
@@ -66,6 +69,7 @@
     "test:pathfind": "tsx src/tests/pathfind.test.ts",
     "test:affiliate": "tsx src/tests/affiliate.test.ts",
     "test:split": "tsx src/tests/split.test.ts",
+    "test:split:fork": "tsx src/tests/split.fork.test.ts",
     "test:unit": "tsx src/core/splitSolver.test.ts && tsx src/core/splitCalldata.test.ts && tsx src/core/feeTiers.test.ts && tsx src/core/affiliateTiers.test.ts && tsx src/wallet/x402Provider.test.ts",
     "release:check": "npm run typecheck && npm run build && npm run test:all -- --no-rpc && npx tsx src/tests/package-build.test.ts && npm pack --dry-run --json --cache ./.npm-cache",
     "release:check:live": "npm run test:all",

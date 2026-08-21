@@ -15,6 +15,8 @@ interface TestSuite {
 }
 
 const SUITES: TestSuite[] = [
+  // The state-changing fork proof is intentionally opt-in and never part of
+  // this runner. Use ARBITRUM_FORK_RPC_URL=... npm run test:split:fork.
   { name: "Smoke (unit, no RPC)", file: "src/tests/smoke.test.ts", needsRpc: false, slow: false },
   { name: "Package Surface (unit)", file: "src/tests/package-surface.test.ts", needsRpc: false, slow: false },
   { name: "EIP-6963 Wallet Discovery (unit)", file: "src/wallet/eip6963.test.ts", needsRpc: false, slow: false },
@@ -23,7 +25,12 @@ const SUITES: TestSuite[] = [
   { name: "Pathfind & Quotes", file: "src/tests/pathfind.test.ts", needsRpc: true, slow: true },
   { name: "Dual Affiliate", file: "src/tests/affiliate.test.ts", needsRpc: true, slow: true },
   { name: "Split Routing", file: "src/tests/split.test.ts", needsRpc: true, slow: true },
+  { name: "Split Enablement", file: "src/tests/split.enablement.test.ts", needsRpc: true, slow: true },
   { name: "Split Solver (unit)", file: "src/core/splitSolver.test.ts", needsRpc: false, slow: false },
+  { name: "Split Economics (unit)", file: "src/core/splitEconomics.test.ts", needsRpc: false, slow: false },
+  { name: "Split Simulation (unit)", file: "src/core/splitSimulation.test.ts", needsRpc: false, slow: false },
+  { name: "Split Safety (unit)", file: "src/core/splitSafety.test.ts", needsRpc: false, slow: false },
+  { name: "Split Route Enumerator (unit)", file: "src/core/splitRouteEnumerator.test.ts", needsRpc: false, slow: false },
   { name: "Split Calldata (unit)", file: "src/core/splitCalldata.test.ts", needsRpc: false, slow: false },
   { name: "Split Multicall Versioning (unit)", file: "src/core/splitMulticall.test.ts", needsRpc: false, slow: false },
   { name: "Split Swap Orchestrator (unit)", file: "src/core/splitSwap.test.ts", needsRpc: false, slow: false },
@@ -46,7 +53,7 @@ let totalPassed = 0;
 let totalFailed = 0;
 let totalSkipped = 0;
 
-console.log("═══ empx-swap-sdk v2.2.0 Test Suite ═══\n");
+console.log("═══ empx-swap-sdk v2.4.0 Test Suite ═══\n");
 
 for (const suite of SUITES) {
   if (skipRpc && suite.needsRpc) {

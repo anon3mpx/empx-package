@@ -24,7 +24,8 @@ export async function findBestPath(
   amountIn: string | bigint,
   tokenIn: string,
   tokenOut: string,
-  maxSteps = 3
+  maxSteps = 3,
+  blockTag?: number,
 ): Promise<PathResult> {
   validateMaxSteps(maxSteps);
 
@@ -43,7 +44,15 @@ export async function findBestPath(
   );
 
   try {
-    const result = await router["findBestPath"](amount, resolvedIn, resolvedOut, maxSteps);
+    const result = blockTag === undefined
+      ? await router["findBestPath"](amount, resolvedIn, resolvedOut, maxSteps)
+      : await router["findBestPath"].staticCall(
+          amount,
+          resolvedIn,
+          resolvedOut,
+          maxSteps,
+          { blockTag },
+        );
 
     return {
       amounts: (result.amounts as bigint[]).map((a) => a.toString()),

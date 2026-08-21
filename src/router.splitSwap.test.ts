@@ -6,7 +6,11 @@ import {
   createRouter,
   createRouters,
 } from "./index.js";
-import { ERC20_ABI } from "./core/abi.js";
+import { ERC20_ABI, ETH_ROUTER_ABI } from "./core/abi.js";
+import {
+  ARBITRUM_SPLIT_SWAP_FAILURE,
+  ARBITRUM_SPLIT_SWAP_FAILURE_PATH,
+} from "./tests/fixtures/arbitrumSplitSwapFailure.js";
 
 const provider = {} as Provider;
 const integratorId = `0x${"ab".repeat(32)}`;
@@ -23,6 +27,8 @@ const routers = [
 
 for (const router of routers) {
   assert.equal(typeof router.splitSwap, "function");
+  assert.equal(typeof router.quoteSplitSwap, "function");
+  assert.equal(typeof router.validateSplitSwap, "function");
   assert.equal(typeof router.checkSplitAllowance, "function");
   assert.equal(typeof router.getSplitApprovalCalldata, "function");
   assert.equal(typeof router.getSplitApprovalCalldataForAmount, "function");
@@ -46,9 +52,17 @@ const originalRandomUUID = cryptoObject.randomUUID;
 
 class CountingPathProvider {
   calls = 0;
+  findBestCalls = 0;
 
   async call(tx: { data: string }): Promise<string> {
     this.calls++;
+    const findBestSelector = ethers.id(
+      "findBestPath(uint256,address,address,uint256)",
+    ).slice(0, 10);
+    if (tx.data.slice(0, 10) !== findBestSelector) {
+      throw new Error("registry method unavailable in baseline-only provider");
+    }
+    this.findBestCalls++;
     const amountIn = BigInt(`0x${tx.data.slice(10, 74)}`);
     return ethers.AbiCoder.defaultAbiCoder().encode(
       ["tuple(uint256[] amounts,address[] adapters,address[] path,uint256 gasEstimate)"],
@@ -64,6 +78,46 @@ class CountingPathProvider {
   }
 
   async getNetwork() { return { chainId: BigInt(CHAIN_IDS.BASE), name: "base-test" }; }
+  async resolveName(name: string) { return name; }
+  async getBlockNumber() { return 1; }
+  destroy() { /* no-op */ }
+}
+
+class CapturedFailureProvider {
+  private readonly routerInterface = new ethers.Interface(
+    ETH_ROUTER_ABI as ethers.InterfaceAbi,
+  );
+
+  async call(tx: { data: string }): Promise<string> {
+    const decoded = this.routerInterface.decodeFunctionData(
+      "findBestPath",
+      tx.data,
+    );
+    const amountIn = decoded[0] as bigint;
+    const maxSteps = Number(decoded[3]);
+    const cyclic = maxSteps >= 3;
+    const path = cyclic
+      ? [...ARBITRUM_SPLIT_SWAP_FAILURE_PATH]
+      : [
+          ARBITRUM_SPLIT_SWAP_FAILURE.tokenIn,
+          ARBITRUM_SPLIT_SWAP_FAILURE.tokenOut,
+        ];
+    const adapters = cyclic
+      ? [...ARBITRUM_SPLIT_SWAP_FAILURE.adapterSequence]
+      : [ARBITRUM_SPLIT_SWAP_FAILURE.adapterSequence[0]];
+    const amountOut = amountIn * BigInt(2);
+    const amounts = path.map((_, index) =>
+      index === 0 ? amountIn : amountOut);
+
+    return ethers.AbiCoder.defaultAbiCoder().encode(
+      ["tuple(uint256[] amounts,address[] adapters,address[] path,uint256 gasEstimate)"],
+      [{ amounts, adapters, path, gasEstimate: 100_000 }],
+    );
+  }
+
+  async getNetwork() {
+    return { chainId: BigInt(CHAIN_IDS.ARBITRUM), name: "arbitrum-regression" };
+  }
   async resolveName(name: string) { return name; }
   async getBlockNumber() { return 1; }
   destroy() { /* no-op */ }
@@ -96,6 +150,20 @@ async function run(): Promise<void> {
     assert.deepEqual(explicitSingle.calldata, normal.calldata);
     assert.equal(explicitSingle.swapType, normal.swapType);
 
+    const quoteOnlySingle = await base.quoteSplitSwap(
+      "1000",
+      base.chain.NATIVE_ADDRESS,
+      base.chain.WRAPPED_NATIVE,
+      recipient,
+      { routing: "single" },
+    );
+    assert.equal(quoteOnlySingle.routing, "single");
+    assert.equal(quoteOnlySingle.executable, false);
+    assert.equal(quoteOnlySingle.validationStatus, "not_validated");
+    assert.equal(quoteOnlySingle.approvalRequired, false);
+    assert.equal("calldata" in quoteOnlySingle, false);
+    assert.deepEqual(quoteOnlySingle.tradeInfo, normal.tradeInfo);
+
     const countingProvider = new CountingPathProvider();
     const quoteRouter = createRouter(
       CHAIN_IDS.BASE,
@@ -111,9 +179,35 @@ async function run(): Promise<void> {
 
     assert.equal(autoSingle.routing, "single");
     assert.equal(
-      countingProvider.calls,
-      12,
-      "non-beneficial auto routing reuses the solver baseline without a 13th quote",
+      countingProvider.findBestCalls,
+      1,
+      "auto fallback uses exactly one full-size findBestPath baseline",
+    );
+
+    const capturedRouter = createRouter(
+      CHAIN_IDS.ARBITRUM,
+      new CapturedFailureProvider() as unknown as Provider,
+    );
+    const capturedFallback = await capturedRouter.splitSwap(
+      ARBITRUM_SPLIT_SWAP_FAILURE.amountIn,
+      ARBITRUM_SPLIT_SWAP_FAILURE.tokenIn,
+      ARBITRUM_SPLIT_SWAP_FAILURE.tokenOut,
+      recipient,
+      { routing: "auto", maxSteps: 3 },
+    );
+
+    assert.equal(capturedFallback.routing, "single");
+    assert.deepEqual(
+      capturedFallback.tradeInfo.path.map((address) => address.toLowerCase()),
+      [
+        ARBITRUM_SPLIT_SWAP_FAILURE.tokenIn,
+        ARBITRUM_SPLIT_SWAP_FAILURE.tokenOut,
+      ],
+    );
+    assert.notEqual(
+      capturedFallback.calldata.to.toLowerCase(),
+      ARBITRUM_SPLIT_SWAP_FAILURE.multicall.toLowerCase(),
+      "captured unsafe split shape falls back to ordinary router calldata",
     );
   } finally {
     Date.now = originalNow;

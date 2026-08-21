@@ -5,6 +5,44 @@ All notable changes to this SDK are documented here. Format follows
 
 ---
 
+## [2.4.0] - 2026-07-23
+
+### Added
+
+- **Adapter-aware route enumeration** — reads the deployed adapter and trusted-token registries at one pinned block, quotes explicit adapter hops, and enumerates bounded acyclic route candidates instead of treating repeated `findBestPath()` calls as separate liquidity routes.
+- **Canonical split safety** — rejects cyclic token paths, duplicate route identities, malformed legs, aggregate input mismatches, and known adapter/pair source overlap before calldata construction.
+- **Gas-correct economics** — treats aggregator gas estimates as gas units, uses current fee data, converts native gas cost into output-token units, and applies `minSavingsBps` to net executable minimums.
+- **Sender-aware joint validation** — requires balance and multicall allowance, executes the exact full batch through `eth_call`, runs `estimateGas` from the same sender, preserves revert reasons, and retries ranked portfolios only for candidate-specific simulation failures.
+- **Preview and final-validation APIs** — adds `quoteSplitSwap()` for non-executable pre-approval discovery and `validateSplitSwap()` for immediate pre-send revalidation.
+- **Execution metadata** — split results expose route/source identities, pinned quote block, gross/minimum/net economics, and validation evidence.
+- **Opt-in fork harness** — adds `npm run test:split:fork`, which accepts only a loopback Anvil endpoint, verifies chain and pinned-block identity, snapshots local state, and restores it after the execution assertions. Its presence is not execution proof; the gate remains deferred until a successful run is reviewed.
+
+### Changed
+
+- **One coordinated release** — all split safety and genuine route-enumeration changes ship as 2.4.0; there is no interim 2.2.1 release.
+- **Fail-closed executable preparation** — `splitSwap()` returns executable split calldata only when a valid `sender` and every structural, economic, freshness, allowance, call, and gas gate succeed. `auto` otherwise preserves the ordinary single-route fallback.
+- **Chain capability gate** — executable split preparation requires `SPLIT_EXECUTION_ENABLED: true`; the configured Base, Arbitrum, and Optimism multicall deployments are enabled for 2.4.0.
+- **Verified split-adapter allowlists** — split discovery queries only the handpicked adapters configured for each enabled chain, with default discovery budgets reduced to 40 calls on Arbitrum/Optimism and 48 on Base.
+- **Deterministic fast split search** — queries direct routes first, expands through at most one of two prioritized bridge tokens only when necessary, evaluates reusable `50/50`, `60/40`, and `40/60` allocations with bounded concurrency, and caps default allocation re-quotes at 24.
+- **Bounded automatic fallback** — high-level split search has a 10-second wall-clock budget independent of the 60-second quote validity window. `auto` returns the ordinary single route on timeout or solver failure; forced split reports an explicit `SPLIT_SEARCH_TIMEOUT`.
+- **Best-effort forced previews** — `quoteSplitSwap(..., { routing: "split" })` can expose the highest-output structurally valid split even when its economics are not beneficial. Executable split preparation remains beneficial-only and fully validated.
+- **Post-approval freshness** — integrations must call `quoteSplitSwap()`, approve when needed, call `splitSwap(..., { sender })` again after approval, then call `validateSplitSwap()` immediately before submission.
+- **Actual-gas profitability** — a portfolio that looked beneficial during discovery is discarded if full-batch `estimateGas` makes it lose against the single route.
+
+### Fixed
+
+- Rejected the captured Arbitrum 2.2.0 failure shape for `0.947555 USDC -> WETH`: three `40/35/25` legs using the same cyclic `USDC -> WETH -> USDe -> WETH` route and adapter sequence can no longer produce multicall calldata.
+- Prevented independent per-leg minimums from being presented as jointly executable without full-batch sender-aware validation. The captured `Insufficient amountOut` revert remains available in structured diagnostics.
+
+### Known execution boundaries
+
+- Base, Arbitrum, and Optimism split execution is enabled by release decision without making fork-validated or live-execution-proof claims.
+- Read-only Arbitrum verification detected V1 bytecode, 15 on-chain adapters, six trusted tokens, and at least 12 distinct acyclic route candidates; it also detected one on-chain adapter missing from static configuration.
+- The pinned Arbitrum fork execution and live-value canary were explicitly skipped for this release. Base and Optimism likewise do not have chain-specific fork/live evidence in this release.
+- V1 integrator-aware and native-token split execution remain disabled.
+
+---
+
 ## [2.2.0] — 2026-07-15
 
 ### Added
