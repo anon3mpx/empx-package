@@ -43,6 +43,12 @@
       "require": "./dist/cjs/agent/schemas.js",
       "default": "./dist/esm/agent/schemas.js"
     },
+    "./positions": {
+      "types": "./dist/esm/positions/index.d.ts",
+      "import": "./dist/esm/positions/index.js",
+      "require": "./dist/cjs/positions/index.js",
+      "default": "./dist/esm/positions/index.js"
+    },
     "./adapters/viem": {
       "types": "./dist/esm/adapters/viem.d.ts",
       "import": "./dist/esm/adapters/viem.js",
@@ -70,6 +76,8 @@
     "test:affiliate": "tsx src/tests/affiliate.test.ts",
     "test:split": "tsx src/tests/split.test.ts",
     "test:split:fork": "tsx src/tests/split.fork.test.ts",
+    "test:positions": "tsx src/positions/positions.test.ts",
+    "test:positions:live": "tsx src/tests/positions.test.ts",
     "test:unit": "tsx src/core/splitSolver.test.ts && tsx src/core/splitCalldata.test.ts && tsx src/core/feeTiers.test.ts && tsx src/core/affiliateTiers.test.ts && tsx src/wallet/x402Provider.test.ts",
     "release:check": "npm run typecheck && npm run build && npm run test:all -- --no-rpc && npx tsx src/tests/package-build.test.ts && npm pack --dry-run --json --cache ./.npm-cache",
     "release:check:live": "npm run test:all",

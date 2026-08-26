@@ -26,6 +26,7 @@ const SUITES: TestSuite[] = [
   { name: "Dual Affiliate", file: "src/tests/affiliate.test.ts", needsRpc: true, slow: true },
   { name: "Split Routing", file: "src/tests/split.test.ts", needsRpc: true, slow: true },
   { name: "Split Enablement", file: "src/tests/split.enablement.test.ts", needsRpc: true, slow: true },
+  { name: "Positions Discovery", file: "src/tests/positions.test.ts", needsRpc: true, slow: true },
   { name: "Split Solver (unit)", file: "src/core/splitSolver.test.ts", needsRpc: false, slow: false },
   { name: "Split Economics (unit)", file: "src/core/splitEconomics.test.ts", needsRpc: false, slow: false },
   { name: "Split Simulation (unit)", file: "src/core/splitSimulation.test.ts", needsRpc: false, slow: false },
@@ -44,6 +45,7 @@ const SUITES: TestSuite[] = [
   { name: "Fee Tiers (unit)", file: "src/core/feeTiers.test.ts", needsRpc: false, slow: false },
   { name: "Affiliate Tiers (unit)", file: "src/core/affiliateTiers.test.ts", needsRpc: false, slow: false },
   { name: "x402 Provider (unit)", file: "src/wallet/x402Provider.test.ts", needsRpc: false, slow: false },
+  { name: "Positions Math (unit)", file: "src/positions/positions.test.ts", needsRpc: false, slow: false },
 ];
 
 const skipRpc = process.argv.includes("--no-rpc") || process.env.SKIP_RPC_TESTS === "1";
