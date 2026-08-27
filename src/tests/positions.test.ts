@@ -31,7 +31,7 @@ import {
 } from "../positions/index.js";
 
 const CUSTOM_WALLET = process.env.POSITIONS_WALLET ?? null;
-const TARGET_WALLET = CUSTOM_WALLET ?? "0x02E6B1C1E78A7C71798262ef34386182C553bA8C"; // Arbitrum wallet under investigation
+const TARGET_WALLET = CUSTOM_WALLET ?? ""; // Arbitrum wallet under investigation
 const LOOKBACK_BLOCKS = Number(process.env.POSITIONS_LOOKBACK_BLOCKS ?? 300_000);
 const CHUNK_SIZE = Number(process.env.POSITIONS_CHUNK_SIZE ?? 5_000);
 

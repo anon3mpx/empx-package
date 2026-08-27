@@ -1,9 +1,7 @@
 # Positions Discovery Notes
 
 This note captures the current findings around wallet position discovery,
-especially the Base Morpho case for:
-
-`0x02E6B1C1E78A7C71798262ef34386182C553bA8C`
+especially the Base Morpho case for a random wallet.
 
 ## Current Finding
 
