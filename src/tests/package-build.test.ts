@@ -9,6 +9,7 @@ const requiredFiles = [
   "dist/cjs/agent/schemas.js",
   "dist/cjs/adapters/viem.js",
   "dist/cjs/adapters/wagmi.js",
+  "dist/cjs/positions/index.js",
   "dist/cjs/chains/all_chains.json",
   "dist/cjs/core/abi_data.json",
   "dist/esm/index.js",
@@ -17,6 +18,7 @@ const requiredFiles = [
   "dist/esm/agent/schemas.js",
   "dist/esm/adapters/viem.js",
   "dist/esm/adapters/wagmi.js",
+  "dist/esm/positions/index.js",
   "dist/esm/chains/all_chains.json",
   "dist/esm/core/abi_data.json",
   "dist/esm/package.json",
@@ -50,6 +52,9 @@ assert.equal(cjsPlanner, "function");
 const cjsWagmi = execSync("node -e \"const wagmi=require('./dist/cjs/adapters/wagmi.js'); console.log(typeof wagmi.toWagmiTransaction)\"").toString().trim();
 assert.equal(cjsWagmi, "function");
 
+const cjsPositions = execSync("node -e \"const positions=require('./dist/cjs/positions/index.js'); console.log(typeof positions.discoverPositions)\"").toString().trim();
+assert.equal(cjsPositions, "function");
+
 const esmRoot = execSync("node --input-type=module -e \"const sdk=await import('./dist/esm/index.js'); console.log(typeof sdk.createRouter)\"").toString().trim();
 assert.equal(esmRoot, "function");
 
@@ -73,5 +78,8 @@ assert.equal(esmPlanner, "function");
 
 const esmWagmi = execSync("node --input-type=module -e \"const wagmi=await import('./dist/esm/adapters/wagmi.js'); console.log(typeof wagmi.toWagmiTransaction)\"").toString().trim();
 assert.equal(esmWagmi, "function");
+
+const esmPositions = execSync("node --input-type=module -e \"const positions=await import('./dist/esm/positions/index.js'); console.log(typeof positions.discoverPositions)\"").toString().trim();
+assert.equal(esmPositions, "function");
 
 console.log("package-build: CJS and ESM outputs load");
