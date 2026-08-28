@@ -10,6 +10,7 @@ dist/
 # npm artifacts
 *.tgz
 .npm-cache/
+.positions-discovery-checkpoint.json
 
 # Logs
 npm-debug.log*

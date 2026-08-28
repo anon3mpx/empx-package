@@ -29,6 +29,10 @@ export interface Call3Result {
   returnData: string;
 }
 
+export interface BatchStaticCallOptions {
+  directCallConcurrency?: number;
+}
+
 /**
  * Executes a batch of read-only calls. Tries Multicall3 first (one RPC call);
  * on any failure (wrong/undeployed address, RPC quirk), falls back to
@@ -38,7 +42,13 @@ export async function batchStaticCall(
   provider: Provider,
   calls: Call3[],
   multicallAddress: string | null = DEFAULT_MULTICALL3_ADDRESS,
+  options: BatchStaticCallOptions = {},
 ): Promise<Call3Result[]> {
+  const concurrency = options.directCallConcurrency ?? 6;
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
+    throw new RangeError("directCallConcurrency must be a positive integer");
+  }
+
   if (multicallAddress) {
     try {
       const multicall = new Contract(multicallAddress, MULTICALL3_ABI, provider);
@@ -52,16 +62,25 @@ export async function batchStaticCall(
     }
   }
 
-  return Promise.all(
-    calls.map(async (call) => {
+  const results = new Array<Call3Result>(calls.length);
+  let nextIndex = 0;
+  const worker = async (): Promise<void> => {
+    while (nextIndex < calls.length) {
+      const index = nextIndex++;
+      const call = calls[index];
       try {
         const returnData = await provider.call({ to: call.target, data: call.callData });
-        return { success: true, returnData };
+        results[index] = { success: true, returnData };
       } catch {
-        return { success: false, returnData: "0x" };
+        results[index] = { success: false, returnData: "0x" };
       }
-    }),
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, calls.length) }, () => worker()),
   );
+  return results;
 }
 
 /** Encodes a zero-arg call (e.g. `asset()`, `token0()`, `getReserves()`). */

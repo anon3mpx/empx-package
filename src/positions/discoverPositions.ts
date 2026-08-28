@@ -28,6 +28,7 @@ import { detectSovrynLoanTokenPositions } from "./sovrynLoanTokenAdapter.js";
 import { detectLayerBankPositions } from "./layerBankAdapter.js";
 import { detectSovrynDexPositions } from "./sovrynDexAdapter.js";
 import type { CandidateToken, DetectedPosition } from "./types.js";
+import type { WalletNftDiscoverySource } from "./discovery/types.js";
 
 export interface DiscoverPositionsOptions {
   provider: Provider;
@@ -46,6 +47,8 @@ export interface DiscoverPositionsOptions {
    *  everyone else), so it's slightly heavier than the other adapters; still
    *  safe to leave on (no-ops on a chain with no configured registries). */
   includeLiquityPositions?: boolean;
+  /** Historical NFT source forwarded only to the Liquity V2 adapter. */
+  nftDiscoverySource?: WalletNftDiscoverySource;
   /** Skip the Morpho Blue raw-market scan. One extra call per seeded market
    *  (not per wallet balance), so cheap; no-ops on a chain with no
    *  configured markets. */
@@ -65,6 +68,31 @@ export interface DiscoverPositionsOptions {
    *  and similar forks). Probes candidate ERC-20 balances against the
    *  chain's seeded vault(s), cheap; no-ops on a chain with no configured vaults. */
   includeBalancerPositions?: boolean;
+  /** Maximum number of independent adapter families queried concurrently.
+   *  Defaults to all adapters for backward compatibility. Use a small value
+   *  (1-3) with rate-limited public RPC endpoints. */
+  adapterConcurrency?: number;
+}
+
+export async function runPositionDetectorTasks<T>(
+  tasks: ReadonlyArray<() => Promise<T>>,
+  concurrency: number,
+): Promise<T[]> {
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
+    throw new RangeError("adapterConcurrency must be a positive integer");
+  }
+  const results = new Array<T>(tasks.length);
+  let nextIndex = 0;
+  async function worker(): Promise<void> {
+    while (nextIndex < tasks.length) {
+      const index = nextIndex++;
+      results[index] = await tasks[index]();
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, tasks.length) }, () => worker()),
+  );
+  return results;
 }
 
 /**
@@ -90,24 +118,32 @@ export async function discoverPositions(
   const includeLiquityV1 = opts.includeLiquityV1Positions ?? true;
   const includeBalancer = opts.includeBalancerPositions ?? true;
 
-  const [erc4626, aave, compoundV2, uniV2Lp, curve, sovrynLoanToken, layerBank, sovrynDex, cl, liquity, morphoBlue, compoundV3, cdpVault, liquityV1, balancer] = await Promise.all([
-    detectErc4626Positions({ provider, chainId, candidates: candidateTokens, multicallAddress }),
-    detectAaveAtokenPositions({ provider, chainId, candidates: candidateTokens, multicallAddress }),
-    detectCompoundV2Positions({ provider, chainId, candidates: candidateTokens, multicallAddress }),
-    detectUniV2LpPositions({ provider, chainId, candidates: candidateTokens, multicallAddress }),
-    detectCurvePositions({ provider, chainId, candidates: candidateTokens, multicallAddress }),
-    detectSovrynLoanTokenPositions({ provider, chainId, candidates: candidateTokens, multicallAddress }),
-    detectLayerBankPositions({ provider, chainId, candidates: candidateTokens, multicallAddress }),
-    detectSovrynDexPositions({ provider, chainId, candidates: candidateTokens, multicallAddress }),
+  const tasks: Array<() => Promise<DetectedPosition[]>> = [
+    () => detectErc4626Positions({ provider, chainId, candidates: candidateTokens, multicallAddress }),
+    () => detectAaveAtokenPositions({ provider, chainId, candidates: candidateTokens, multicallAddress }),
+    () => detectCompoundV2Positions({ provider, chainId, candidates: candidateTokens, multicallAddress }),
+    () => detectUniV2LpPositions({ provider, chainId, candidates: candidateTokens, multicallAddress }),
+    () => detectCurvePositions({ provider, chainId, candidates: candidateTokens, multicallAddress }),
+    () => detectSovrynLoanTokenPositions({ provider, chainId, candidates: candidateTokens, multicallAddress }),
+    () => detectLayerBankPositions({ provider, chainId, candidates: candidateTokens, multicallAddress }),
+    () => detectSovrynDexPositions({ provider, chainId, candidates: candidateTokens, multicallAddress }),
     // Single pass, auto-classified across all CL variants (Uniswap-V3/Slipstream/Algebra/Ramses V3).
-    includeV3 ? detectClPositions({ provider, chainId, walletAddress, multicallAddress }) : Promise.resolve([]),
-    includeLiquity ? detectLiquityPositions({ provider, chainId, walletAddress, multicallAddress }) : Promise.resolve([]),
-    includeMorphoBlue ? detectMorphoBluePositions({ provider, chainId, walletAddress, multicallAddress }) : Promise.resolve([]),
-    includeCompoundV3 ? detectCompoundV3Positions({ provider, chainId, walletAddress, multicallAddress }) : Promise.resolve([]),
-    includeCdpVault ? detectCdpVaultPositions({ provider, chainId, walletAddress, multicallAddress }) : Promise.resolve([]),
-    includeLiquityV1 ? detectLiquityV1Positions({ provider, chainId, walletAddress, multicallAddress }) : Promise.resolve([]),
-    includeBalancer ? detectBalancerPositions({ provider, chainId, candidates: candidateTokens, multicallAddress }) : Promise.resolve([]),
-  ]);
+    () => includeV3 ? detectClPositions({ provider, chainId, walletAddress, multicallAddress }) : Promise.resolve([]),
+    () => includeLiquity ? detectLiquityPositions({
+      provider,
+      chainId,
+      walletAddress,
+      multicallAddress,
+      nftDiscoverySource: opts.nftDiscoverySource,
+    }) : Promise.resolve([]),
+    () => includeMorphoBlue ? detectMorphoBluePositions({ provider, chainId, walletAddress, multicallAddress }) : Promise.resolve([]),
+    () => includeCompoundV3 ? detectCompoundV3Positions({ provider, chainId, walletAddress, multicallAddress }) : Promise.resolve([]),
+    () => includeCdpVault ? detectCdpVaultPositions({ provider, chainId, walletAddress, multicallAddress }) : Promise.resolve([]),
+    () => includeLiquityV1 ? detectLiquityV1Positions({ provider, chainId, walletAddress, multicallAddress }) : Promise.resolve([]),
+    () => includeBalancer ? detectBalancerPositions({ provider, chainId, candidates: candidateTokens, multicallAddress }) : Promise.resolve([]),
+  ];
+  const concurrency = opts.adapterConcurrency ?? tasks.length;
+  const [erc4626, aave, compoundV2, uniV2Lp, curve, sovrynLoanToken, layerBank, sovrynDex, cl, liquity, morphoBlue, compoundV3, cdpVault, liquityV1, balancer] = await runPositionDetectorTasks(tasks, concurrency);
 
   return [...erc4626, ...aave, ...compoundV2, ...uniV2Lp, ...curve, ...sovrynLoanToken, ...layerBank, ...sovrynDex, ...cl, ...liquity, ...morphoBlue, ...compoundV3, ...cdpVault, ...liquityV1, ...balancer];
 }

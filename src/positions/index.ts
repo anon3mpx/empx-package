@@ -82,9 +82,41 @@ export type { DetectSovrynDexOptions } from "./sovrynDexAdapter.js";
 export { discoverWalletTokens } from "./walletTokenDiscovery.js";
 export type { DiscoverWalletTokensOptions } from "./walletTokenDiscovery.js";
 
+export {
+  getIncrementalFromBlock,
+  mergeDiscoveryState,
+  normalizeDiscoveryState,
+} from "./discovery/state.js";
+export {
+  assertProviderChain,
+  resolveCandidateBalances,
+} from "./discovery/resolveBalances.js";
+export type {
+  ResolveCandidateBalancesOptions,
+  ResolveCandidateBalancesResult,
+} from "./discovery/resolveBalances.js";
+export { RpcTransferDiscoverySource, TRANSFER_TOPIC } from "./discovery/rpcTransferSource.js";
+export type { RpcTransferDiscoveryOptions } from "./discovery/rpcTransferSource.js";
+export { discoverWalletTokensDetailed } from "./discovery/discoverWalletTokensDetailed.js";
+export type {
+  DiscoverWalletTokensDetailedOptions,
+  DiscoverWalletTokensDetailedResult,
+} from "./discovery/discoverWalletTokensDetailed.js";
+export type {
+  DiscoveryWarning,
+  DiscoveryWarningCode,
+  WalletDiscoveryState,
+  WalletNftDiscoveryRequest,
+  WalletNftDiscoverySource,
+  WalletNftTokenIdDiscoveryResult,
+  WalletTokenAddressDiscoveryResult,
+  WalletTokenDiscoveryRequest,
+  WalletTokenDiscoverySource,
+} from "./discovery/types.js";
+
 export { getAmountsForLiquidity, getSqrtRatioAtTick } from "./tickMath.js";
 export { batchStaticCall, DEFAULT_MULTICALL3_ADDRESS } from "./multicall.js";
-export type { Call3, Call3Result } from "./multicall.js";
+export type { BatchStaticCallOptions, Call3, Call3Result } from "./multicall.js";
 
 export type {
   DetectedPosition,

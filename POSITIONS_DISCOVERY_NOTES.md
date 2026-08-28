@@ -1,5 +1,66 @@
 # Positions Discovery Notes
 
+## SQD multi-wallet live test
+
+The opt-in live test accepts any number of wallet addresses and reports whatever
+the SDK discovers. It has no expected-token, expected-protocol, or minimum-count
+rules. Empty candidate and position lists are valid results. The runner never
+falls back to public RPC endpoints and remains excluded from deterministic
+release checks.
+
+Choose any supported positions-only SQD chain or combination. Only the RPC URL
+for each selected chain is required:
+
+```sh
+POSITIONS_WALLETS="0xWallet1,0xWallet2,0xWallet3" \
+POSITIONS_CHAINS="ethereum,base,arbitrum" \
+ETHEREUM_RPC_URL="https://your-approved-ethereum-rpc" \
+BASE_RPC_URL="https://your-approved-base-rpc" \
+ARBITRUM_RPC_URL="https://your-approved-arbitrum-rpc" \
+npm run test:positions:wallets
+```
+
+`POSITIONS_CHAINS` accepts names or chain IDs for Ethereum (`1`), Base (`8453`),
+Arbitrum (`42161`), Polygon (`137`), Avalanche (`43114`), Sonic (`146`), Monad
+(`143`), HyperEVM (`999`), and Berachain (`80094`). Sei is not currently enabled
+for SQD positions discovery. Wallet/chain pairs run sequentially to avoid
+creating an RPC burst. A failure for one pair is recorded while the remaining
+pairs continue.
+
+The harness block, chunk, and timeout controls below are diagnostic-only. The
+published `getWalletPositions()` and `getWalletPositionsAcrossChains()` methods
+do not expose those controls; they use an internal discovery deadline and return
+coverage status plus resumable state.
+
+The JSON result contains the full candidate list, classified positions, SQD scan
+range and indexed head, completeness, warnings, and per-pair failures. Bigint
+values are emitted as decimal strings. Current balances and valuations remain
+RPC reads, and completeness is bounded by SQD's reported finalized dataset head.
+Output timings separate SQD discovery, current balance reads, position adapter
+classification, each completed chunk, and total wallet/chain elapsed time.
+
+Large scans are split into inclusive block ranges and checkpointed after every
+completed range. The defaults are a 10,000-block chunk, a 1-second delay
+between chunks, a 120-second per-operation timeout, and the ignored local file
+`.positions-discovery-checkpoint.json`. Override them when needed:
+
+```sh
+POSITIONS_FROM_BLOCK=32000000 \
+POSITIONS_TO_BLOCK=35000000 \
+POSITIONS_BLOCK_CHUNK_SIZE=10000 \
+POSITIONS_REQUEST_DELAY_MS=1000 \
+POSITIONS_TIMEOUT_MS=120000 \
+POSITIONS_ADAPTER_CONCURRENCY=1 \
+POSITIONS_CHECKPOINT_FILE=.positions-discovery-checkpoint.json \
+npm run test:positions:wallets
+```
+
+The checkpoint key includes chain, wallet, and requested starting block. A
+bounded diagnostic window therefore cannot be resumed as if it covered history
+from genesis. Delete the checkpoint file or choose another path to force a fresh
+scan. Position adapters default to sequential execution in this harness because
+public RPC endpoints can silently degrade interface probes under high concurrency.
+
 This note captures the current findings around wallet position discovery,
 especially the Base Morpho case for a random wallet.
 

@@ -62,6 +62,60 @@ console.log(calldata);
 Quotes expire after 30 seconds. Check `tradeInfo.validUntil > Date.now()` before
 building calldata, and refetch if the quote is stale.
 
+## Wallet Positions
+
+Wallet positions represent the tokens, lending deposits, liquidity positions,
+vault shares, and other supported DeFi holdings associated with a wallet. The
+SDK discovers relevant assets from wallet activity, reads their current
+on-chain state through the supplied provider, and returns the positions its
+adapters can classify.
+
+```typescript
+import {
+  getWalletPositions,
+  getWalletPositionsAcrossChains,
+} from "empx-swap-sdk/positions/sqd";
+
+const ethereum = await getWalletPositions({
+  provider,
+  chainId: 1,
+  walletAddress,
+});
+
+console.log(ethereum.positions);
+
+// Optional: reuse this state on the next request for incremental discovery.
+const refreshedEthereum = await getWalletPositions({
+  provider,
+  chainId: 1,
+  walletAddress,
+  previousDiscoveryState: ethereum.nextDiscoveryState,
+});
+
+const portfolio = await getWalletPositionsAcrossChains({
+  walletAddress,
+  chains: [
+    { chainId: 1, provider: ethereumProvider },
+    { chainId: 8453, provider: baseProvider },
+    { chainId: 42161, provider: arbitrumProvider },
+  ],
+});
+
+console.log(portfolio.positions, portfolio.failures);
+```
+
+`getWalletPositions()` returns `positions`, discovered `candidates`, discovery
+coverage, and `nextDiscoveryState`. Persisting `nextDiscoveryState` is optional;
+the SDK does not require a database. Coverage is reported as `complete`,
+`partial`, or `unavailable`.
+
+`getWalletPositionsAcrossChains()` returns the combined `positions`, individual
+chain `results`, isolated `failures`, and an overall `complete` flag.
+
+These methods support Ethereum (`1`), Base (`8453`), Arbitrum
+(`42161`), Polygon (`137`), Avalanche (`43114`), Sonic (`146`), Monad (`143`),
+HyperEVM (`999`), and Berachain (`80094`).
+
 ## Supported Chains
 
 | Chain | Chain ID | Native Token |
