@@ -1,6 +1,6 @@
 {
   "name": "empx-swap-sdk",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "description": "Multi-chain DEX swap SDK — TypeScript-native, AI-agent-first, with dual on-chain + off-chain affiliate models",
   "type": "commonjs",
   "main": "./dist/cjs/index.js",
