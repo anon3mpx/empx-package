@@ -5,7 +5,7 @@
 import { execSync } from "node:child_process";
 import { existsSync } from "node:fs";
 
-const TSX = "npx tsx";
+const TSX = "node --import tsx";
 
 interface TestSuite {
   name: string;
@@ -26,6 +26,7 @@ const SUITES: TestSuite[] = [
   { name: "Dual Affiliate", file: "src/tests/affiliate.test.ts", needsRpc: true, slow: true },
   { name: "Split Routing", file: "src/tests/split.test.ts", needsRpc: true, slow: true },
   { name: "Split Enablement", file: "src/tests/split.enablement.test.ts", needsRpc: true, slow: true },
+  { name: "Positions Discovery", file: "src/tests/positions.test.ts", needsRpc: true, slow: true },
   { name: "Split Solver (unit)", file: "src/core/splitSolver.test.ts", needsRpc: false, slow: false },
   { name: "Split Economics (unit)", file: "src/core/splitEconomics.test.ts", needsRpc: false, slow: false },
   { name: "Split Simulation (unit)", file: "src/core/splitSimulation.test.ts", needsRpc: false, slow: false },
@@ -44,6 +45,19 @@ const SUITES: TestSuite[] = [
   { name: "Fee Tiers (unit)", file: "src/core/feeTiers.test.ts", needsRpc: false, slow: false },
   { name: "Affiliate Tiers (unit)", file: "src/core/affiliateTiers.test.ts", needsRpc: false, slow: false },
   { name: "x402 Provider (unit)", file: "src/wallet/x402Provider.test.ts", needsRpc: false, slow: false },
+  { name: "Positions Math (unit)", file: "src/positions/positions.test.ts", needsRpc: false, slow: false },
+  { name: "Discovery State (unit)", file: "src/positions/discovery/state.test.ts", needsRpc: false, slow: false },
+  { name: "Position Balance Resolution (unit)", file: "src/positions/discovery/resolveBalances.test.ts", needsRpc: false, slow: false },
+  { name: "RPC Transfer Discovery (unit)", file: "src/positions/discovery/rpcTransferSource.test.ts", needsRpc: false, slow: false },
+  { name: "Wallet Token Discovery (unit)", file: "src/positions/discovery/discoverWalletTokensDetailed.test.ts", needsRpc: false, slow: false },
+  { name: "SQD Transfer Discovery (unit)", file: "src/positions/discovery/sqdTransferSource.test.ts", needsRpc: false, slow: false },
+  { name: "Liquity NFT Discovery (unit)", file: "src/positions/liquityDiscovery.test.ts", needsRpc: false, slow: false },
+  { name: "Positions Wallet Harness Config (unit)", file: "src/tests/positions.wallets.config.test.ts", needsRpc: false, slow: false },
+  { name: "Position Detector Concurrency (unit)", file: "src/positions/discoverPositions.concurrency.test.ts", needsRpc: false, slow: false },
+  { name: "Wallet Positions API (unit)", file: "src/positions/getWalletPositions.test.ts", needsRpc: false, slow: false },
+  { name: "ERC-4626 Vault Registry (unit)", file: "src/positions/erc4626Vaults.test.ts", needsRpc: false, slow: false },
+  { name: "Aave V3 User Discovery (unit)", file: "src/positions/aaveV3Discovery.test.ts", needsRpc: false, slow: false },
+  { name: "Wallet Discovery Store (unit)", file: "src/positions/discovery/store.test.ts", needsRpc: false, slow: false },
 ];
 
 const skipRpc = process.argv.includes("--no-rpc") || process.env.SKIP_RPC_TESTS === "1";
@@ -53,7 +67,7 @@ let totalPassed = 0;
 let totalFailed = 0;
 let totalSkipped = 0;
 
-console.log("═══ empx-swap-sdk v2.4.0 Test Suite ═══\n");
+console.log("═══ empx-swap-sdk v2.6.0 Test Suite ═══\n");
 
 for (const suite of SUITES) {
   if (skipRpc && suite.needsRpc) {

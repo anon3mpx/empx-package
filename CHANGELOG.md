@@ -5,6 +5,40 @@ All notable changes to this SDK are documented here. Format follows
 
 ---
 
+## [2.6.0] - 2026-09-09
+
+### Added
+
+- **Aave V3 user-reserve discovery** — `getWalletPositions()` reads official ProtocolDataProvider `getUserReserveData` on Ethereum, Base, and Arbitrum, so aToken supplies and variable/stable debt are found without Transfer history.
+- **ERC-4626 vault seed list** — listed Morpho MetaMorpho vault share tokens (including Base CSUSDC) are `balanceOf`'d as candidates so old vault mints are not dropped when SQD times out.
+- **Ethereum protocol seeds** — Uniswap V3 NPM, Morpho Blue markets, and Compound V3 Comets are now seeded on chain `1`.
+- **Caller-owned discovery store** — `WalletDiscoveryStore` plus `createMemoryDiscoveryStore()` (core) and `createJsonFileDiscoveryStore()` (`positions/sqd`). Pass `discoveryStore` so watermarks load and save automatically, keyed by `chainId` + wallet.
+- **Extra candidate injection** — `extraCandidateTokens` and `extraCandidateAddresses` on `getWalletPositions()` for indexer or protocol-API balances.
+- **`adapterConcurrency`** on the published wallet-positions API (default `1` for public RPCs).
+
+### Changed
+
+- SQD Transfer discovery runs in parallel with Aave reserve reads. A 45-second Portal timeout is `SOURCE_UNAVAILABLE` coverage, not an empty position list; protocol seeds still classify.
+- Curve `coins(0..7)` probes run in one Multicall per ABI variant instead of sequential per-index calls.
+- README documents persistence via `discoveryStore` as the production incremental path.
+
+### Known limitations
+
+- Cold SQD genesis-to-head scans still do not finish inside the 45-second deadline on public Portal. Incremental history requires a `discoveryStore` or explicit `previousDiscoveryState`.
+- Aave variable-debt tokens are detected but still classified as `aave-atoken` (same `UNDERLYING_ASSET_ADDRESS()` heuristic as supplies).
+- Unlisted ERC-4626 vaults, Uni V2 / Curve LP tokens, and other position ERC-20s that are not on a seed list still need extra candidates or a completed history scan.
+- This release does not claim arbitrary-wallet completeness across all of DeFi.
+
+---
+
+## [2.5.0] - 2026-09-04
+
+### Added
+
+- **SQD-backed `getWalletPositions()` / `getWalletPositionsAcrossChains()`** — Portal Transfer discovery on supported chains, current-state valuation through the caller's provider, coverage status, and resumable `nextDiscoveryState`.
+
+---
+
 ## [2.4.0] - 2026-07-23
 
 ### Added
