@@ -38,6 +38,22 @@ export interface MorphoBlueChainConfig {
 }
 
 export const MORPHO_BLUE_CONFIG: Record<number, MorphoBlueChainConfig> = {
+  1: {
+    // Ethereum — Morpho Blue singleton is the same CREATE2 address as Base.
+    // Top markets by supplyAssetsUsd from Morpho's official GraphQL API
+    // (api.morpho.org) on 2026-09-05. Long-tail markets remain an honest gap.
+    morphoAddress: "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb",
+    markets: [
+      { label: "USDC/PAXG", marketId: "0x8eaf7b29f02ba8d8c1d7aeb587403dcb16e2e943e4e2f5f94b0963c2386406c9" },
+      { label: "USDC/sdeUSD", marketId: "0x0f9563442d64ab3bd3bcb27058db0b0d4046a4c46f0acd811dacae9551d2b129" },
+      { label: "USR/BONDUSD", marketId: "0x1dca6989b0d2b0a546530b3a739e91402eee2e1536a2d3ded4f5ce589a9cd1c2" },
+      { label: "USDC/cbBTC", marketId: "0x64d65c9a2d91c36d56fbc42d69e979335320169b3df63bf92789e2c8883fcc64" },
+      { label: "USDC/wstUSR", marketId: "0xd9e34b1eed46d123ac1b69b224de1881dbc88798bc7b70f504920f62f58f28cc" },
+      { label: "USDC/WBTC", marketId: "0x3a85e619751152991742810df6ec69ce473daef99e28a64ab2340d7b7ccfee49" },
+      { label: "PYUSD/kBTC", marketId: "0xe51f9aaad25d0e755429cf77076b3c2d37cb1228ed81f8a5482f2102c220eef5" },
+      { label: "RLUSD/kBTC", marketId: "0x15bb2a6af0c909eed19fb1f2ceeead34ecbdcba626de752c6b09389ee14eec32" },
+    ],
+  },
   8453: {
     // Base — by far the largest Morpho Blue deployment on any EmpX chain
     // ($2.83B raw-market TVL per DefiLlama, 2026-07-03). Top markets by

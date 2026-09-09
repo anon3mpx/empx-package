@@ -34,6 +34,8 @@
 import { Interface } from "ethers";
 import type { Provider } from "ethers";
 import { batchStaticCall, encodeCall, tryDecode, DEFAULT_MULTICALL3_ADDRESS } from "./multicall.js";
+import { RpcTransferDiscoverySource } from "./discovery/rpcTransferSource.js";
+import type { WalletNftDiscoverySource } from "./discovery/types.js";
 import { getLiquityRegistries } from "./liquityRegistries.js";
 import type { TrovePosition, UnderlyingAmount } from "./types.js";
 
@@ -64,13 +66,14 @@ const ERC20_IFACE = new Interface([
 const STATUS_ACTIVE = 1n;
 const STATUS_ZOMBIE = 4n;
 
-const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
-
 export interface DetectLiquityOptions {
   provider: Provider;
   chainId: number;
   walletAddress: string;
   multicallAddress?: string | null;
+  /** Historical ERC-721 discovery source. Supply SQD here for complete
+   *  history; the default remains a bounded RPC compatibility scan. */
+  nftDiscoverySource?: WalletNftDiscoverySource;
   /** Chunk size (in blocks) for the Transfer-log scan, and how many chunks
    *  to walk back from the current block before giving up. Defaults are
    *  conservative for public RPCs; raise both on a reliable/archive RPC to
@@ -90,6 +93,12 @@ export async function detectLiquityPositions(opts: DetectLiquityOptions): Promis
   const multicallAddress = opts.multicallAddress ?? DEFAULT_MULTICALL3_ADDRESS;
   const chunkBlocks = opts.logChunkBlocks ?? 10_000;
   const maxChunks = opts.maxLogChunks ?? 40;
+  const nftDiscoverySource = opts.nftDiscoverySource ?? new RpcTransferDiscoverySource({
+    providers: [provider],
+    lookbackBlocks: chunkBlocks * maxChunks,
+    chunkSize: chunkBlocks,
+    minChunkSize: Math.min(100, chunkBlocks),
+  });
 
   const registries = getLiquityRegistries(chainId);
   if (registries.length === 0) return [];
@@ -140,7 +149,12 @@ export async function detectLiquityPositions(opts: DetectLiquityOptions): Promis
       const nft = troveNfts[i];
       if (!nft || bal === null || bal === 0n) continue;
 
-      const troveIds = await scanTroveIdsOwnedBy(provider, nft, walletAddress, chunkBlocks, maxChunks);
+      const discovery = await nftDiscoverySource.discoverReceivedTokenIds({
+        chainId,
+        walletAddress,
+        contractAddress: nft,
+      });
+      const troveIds = discovery.tokenIds;
       if (troveIds.length === 0) continue;
 
       // Re-verify current ownership (a found "received" transfer doesn't
@@ -226,41 +240,6 @@ export async function detectLiquityPositions(opts: DetectLiquityOptions): Promis
   }
 
   return positions;
-}
-
-/** Finds troveIds currently/previously transferred to `owner` by scanning
- *  `Transfer(*, owner, *)` logs on the TroveNFT contract, chunked to respect
- *  RPC eth_getLogs range caps. Stops early once enough are found to match
- *  `balanceOf` (checked by the caller) or after `maxChunks` is exhausted. */
-async function scanTroveIdsOwnedBy(
-  provider: Provider,
-  troveNft: string,
-  owner: string,
-  chunkBlocks: number,
-  maxChunks: number,
-): Promise<bigint[]> {
-  const ownerTopic = "0x" + "0".repeat(24) + owner.slice(2).toLowerCase();
-  const latest = await provider.getBlockNumber();
-  const found = new Set<bigint>();
-
-  for (let i = 0; i < maxChunks; i++) {
-    const toBlock = latest - i * chunkBlocks;
-    const fromBlock = toBlock - (chunkBlocks - 1);
-    if (toBlock < 0) break;
-    try {
-      const logs = await provider.getLogs({
-        address: troveNft,
-        topics: [TRANSFER_TOPIC, null, ownerTopic],
-        fromBlock: Math.max(fromBlock, 0),
-        toBlock,
-      });
-      for (const log of logs) found.add(BigInt(log.topics[3]));
-    } catch {
-      // RPC range-cap or transient error on this chunk — skip it, keep going
-      // (partial coverage is better than failing the whole scan).
-    }
-  }
-  return [...found];
 }
 
 /** Resolves a branch's stablecoin (BOLD-equivalent) address via its

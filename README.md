@@ -62,6 +62,84 @@ console.log(calldata);
 Quotes expire after 30 seconds. Check `tradeInfo.validUntil > Date.now()` before
 building calldata, and refetch if the quote is stale.
 
+## Wallet Positions
+
+Wallet positions represent the tokens, lending deposits, liquidity positions,
+vault shares, and other supported DeFi holdings associated with a wallet. The
+SDK discovers relevant assets from wallet activity, reads their current
+on-chain state through the supplied provider, and returns the positions its
+adapters can classify.
+
+```typescript
+import {
+  createJsonFileDiscoveryStore,
+  getWalletPositions,
+  getWalletPositionsAcrossChains,
+} from "empx-swap-sdk/positions/sqd";
+
+// Production callers persist discovery state keyed by chainId + walletAddress.
+// The SDK does not own a database; this file store (or your Redis/Postgres)
+// is what makes later calls incremental instead of repeating history.
+const discoveryStore = createJsonFileDiscoveryStore("./wallet-discovery-state.json");
+
+const ethereum = await getWalletPositions({
+  provider,
+  chainId: 1,
+  walletAddress,
+  discoveryStore,
+});
+
+console.log(ethereum.positions);
+
+const refreshedEthereum = await getWalletPositions({
+  provider,
+  chainId: 1,
+  walletAddress,
+  discoveryStore,
+});
+
+// Optional: inject current balances from an indexer or extra token addresses.
+// Known Morpho ERC-4626 vaults are already probed from a chain-scoped seed list.
+const withExtras = await getWalletPositions({
+  provider,
+  chainId: 8453,
+  walletAddress,
+  extraCandidateAddresses: ["0x1D3b1Cd0a0f242d598834b3F2d126dC6bd774657"],
+  adapterConcurrency: 2,
+});
+
+const portfolio = await getWalletPositionsAcrossChains({
+  walletAddress,
+  chains: [
+    { chainId: 1, provider: ethereumProvider },
+    { chainId: 8453, provider: baseProvider },
+    { chainId: 42161, provider: arbitrumProvider },
+  ],
+});
+
+console.log(portfolio.positions, portfolio.failures);
+```
+
+`getWalletPositions()` returns `positions`, discovered `candidates`, discovery
+coverage, and `nextDiscoveryState`. Pass a `discoveryStore` (in-memory,
+JSON file via `positions/sqd`, or your own) so the SDK loads the previous
+watermark and saves the next one. Without a store, pass `previousDiscoveryState`
+yourself. Coverage is reported as `complete`, `partial`, or `unavailable`.
+Known ERC-4626 vault share tokens (including Base CSUSDC) are balance-checked
+alongside SQD discoveries. Aave V3 supplies and debt are discovered from
+ProtocolDataProvider `getUserReserveData`, independent of Transfer history.
+Ethereum also seeds Uniswap V3, Morpho Blue markets, and Compound V3 Comets.
+A SQD timeout reports `unavailable` coverage but still returns protocol-seeded
+positions. Pass `extraCandidateTokens` or `extraCandidateAddresses` to add
+indexer balances. Adapter concurrency defaults to `1` for public RPCs.
+
+`getWalletPositionsAcrossChains()` returns the combined `positions`, individual
+chain `results`, isolated `failures`, and an overall `complete` flag.
+
+These methods support Ethereum (`1`), Base (`8453`), Arbitrum
+(`42161`), Polygon (`137`), Avalanche (`43114`), Sonic (`146`), Monad (`143`),
+HyperEVM (`999`), and Berachain (`80094`).
+
 ## Supported Chains
 
 | Chain | Chain ID | Native Token |
@@ -342,7 +420,7 @@ Recommended agent response shape:
     "fee": "28",
     "quoteId": "a3f2c1d4-...",
     "validUntil": 1712345678000,
-    "sdkVersion": "2.4.0"
+    "sdkVersion": "2.6.0"
   },
   "calldata": {
     "to": "0x...",

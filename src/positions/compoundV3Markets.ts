@@ -20,6 +20,14 @@ export interface CompoundV3MarketEntry {
 }
 
 export const COMPOUND_V3_MARKETS: Record<number, CompoundV3MarketEntry[]> = {
+  1: [
+    { label: "Compound V3 USDC", cometAddress: "0xc3d688B66703497DAA19211EEdff47f25384cdc3" },
+    { label: "Compound V3 WETH", cometAddress: "0xA17581A9E3356d9A858b789D68B4d866e593aE94" },
+    { label: "Compound V3 USDT", cometAddress: "0x3Afdc9BCA9213A35503b077a6072F3D0d5AB0840" },
+    { label: "Compound V3 USDS", cometAddress: "0x5D409e56D886231aDAf00c8775665AD0f9897b56" },
+    { label: "Compound V3 WBTC", cometAddress: "0xe85Dc543813B8c2CFEaAc371517b925a166a9293" },
+    { label: "Compound V3 wstETH", cometAddress: "0x3D0bb1ccaB520A66e607822fC55Bc921738fAFE3" },
+  ],
   42161: [
     { label: "Compound V3 USDC", cometAddress: "0x9c4ec768c28520B50860ea7a15bd7213a9fF58bf" },
     { label: "Compound V3 USDC.e", cometAddress: "0xA5EDBDD9646f8dFF606d7448e414884C7d905dCA" },
