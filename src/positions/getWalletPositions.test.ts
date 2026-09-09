@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { getAddress, Interface } from "ethers";
 import type { Provider } from "ethers";
 import {
   SQD_POSITION_CHAIN_IDS,
+  createMemoryDiscoveryStore,
   getWalletPositions,
   getWalletPositionsAcrossChains,
 } from "./sqd.js";
+import { BASE_CSUSDC_VAULT, getErc4626VaultAddresses } from "./erc4626Vaults.js";
 import type {
   WalletTokenAddressDiscoveryResult,
   WalletTokenDiscoveryRequest,
@@ -12,15 +15,33 @@ import type {
 } from "./discovery/types.js";
 
 const WALLET = "0x00000000000000000000000000000000000000aa";
+const EXTRA_TOKEN = "0x00000000000000000000000000000000000000bb";
+const ERC20_IFACE = new Interface([
+  "function balanceOf(address) view returns (uint256)",
+]);
+const BALANCE_OF_SELECTOR = ERC20_IFACE.getFunction("balanceOf")!.selector;
 
 class EmptyProvider {
-  constructor(readonly chainId: number, readonly head = chainId + 100) {}
+  readonly probed = new Set<string>();
+
+  constructor(
+    readonly chainId: number,
+    readonly head = chainId + 100,
+    readonly balances: Record<string, bigint> = {},
+  ) {}
 
   async getNetwork(): Promise<{ chainId: bigint }> {
     return { chainId: BigInt(this.chainId) };
   }
 
-  async call(): Promise<string> {
+  async call(tx: { to?: string; data?: string } = {}): Promise<string> {
+    if (tx.to === undefined) throw new Error("unsupported test call");
+    const checksum = getAddress(tx.to);
+    this.probed.add(checksum.toLowerCase());
+    if (tx.data?.startsWith(BALANCE_OF_SELECTOR)) {
+      const balance = this.balances[checksum.toLowerCase()] ?? 0n;
+      return ERC20_IFACE.encodeFunctionResult("balanceOf", [balance]);
+    }
     throw new Error("unsupported test call");
   }
 
@@ -260,7 +281,209 @@ async function main(): Promise<void> {
   });
   assert.equal(wrappedPartial.discovery.status, "partial");
 
-  console.log("wallet positions API: 28 assertions passed");
+  const sqdTimeoutSource = new RecordingSource(async () => {
+    throw new DOMException("source deadline", "TimeoutError");
+  });
+  const timeoutWithSeed = await getWalletPositions({
+    provider: new EmptyProvider(8453, 8500, {
+      [BASE_CSUSDC_VAULT.toLowerCase()]: 19693677355524158066013n,
+    }) as unknown as Provider,
+    chainId: 8453,
+    walletAddress: WALLET,
+    discoverySource: sqdTimeoutSource,
+    multicallAddress: null,
+  });
+  assert.equal(timeoutWithSeed.discovery.status, "unavailable");
+  assert.equal(
+    timeoutWithSeed.candidates.some((candidate) => candidate.address === BASE_CSUSDC_VAULT),
+    true,
+    "SQD timeout must not drop seeded protocol positions",
+  );
+
+  const aaveWeth = "0x4d5F47FA6A74757f35C14fD3a6Ef8E3C9BC514E8";
+  const aaveDebt = "0x6df1C1E379bC5a00a7b4C6e67A203333772f45A8";
+  const aaveProvider = new EmptyProvider(1, 150);
+  const withAave = await getWalletPositions({
+    provider: aaveProvider as unknown as Provider,
+    chainId: 1,
+    walletAddress: WALLET,
+    discoverySource: new RecordingSource((request) => emptyDiscovery(request.chainId, 150)),
+    extraCandidateTokens: [
+      { address: aaveWeth, balanceRaw: 71n },
+      { address: aaveDebt, balanceRaw: 63n },
+    ],
+    includeSeededVaults: false,
+    includeAaveV3: false,
+    multicallAddress: null,
+  });
+  assert.deepEqual(withAave.candidates, [
+    { address: getAddress(aaveWeth), balanceRaw: 71n },
+    { address: getAddress(aaveDebt), balanceRaw: 63n },
+  ]);
+
+  const csusdcBalance = 19693677355524158066013n;
+  const csusdcProvider = new EmptyProvider(8453, 8500, {
+    [BASE_CSUSDC_VAULT.toLowerCase()]: csusdcBalance,
+  });
+  const seeded = await getWalletPositions({
+    provider: csusdcProvider as unknown as Provider,
+    chainId: 8453,
+    walletAddress: WALLET,
+    discoverySource: new RecordingSource((request) => emptyDiscovery(request.chainId, 8500)),
+    multicallAddress: null,
+  });
+  assert.equal(seeded.discovery.status, "complete");
+  assert.deepEqual(seeded.candidates, [
+    { address: BASE_CSUSDC_VAULT, balanceRaw: csusdcBalance },
+  ]);
+  assert.ok(
+    seeded.nextDiscoveryState.tokenAddresses.includes(BASE_CSUSDC_VAULT),
+    "held seeded vaults persist into nextDiscoveryState",
+  );
+  for (const vault of getErc4626VaultAddresses(8453)) {
+    assert.ok(
+      csusdcProvider.probed.has(vault.toLowerCase()),
+      `seeded Base vault ${vault} must be balance-checked`,
+    );
+  }
+
+  const skippedSeeds = new EmptyProvider(8453, 8500, {
+    [BASE_CSUSDC_VAULT.toLowerCase()]: csusdcBalance,
+  });
+  const withoutSeeds = await getWalletPositions({
+    provider: skippedSeeds as unknown as Provider,
+    chainId: 8453,
+    walletAddress: WALLET,
+    discoverySource: new RecordingSource((request) => emptyDiscovery(request.chainId, 8500)),
+    includeSeededVaults: false,
+    multicallAddress: null,
+  });
+  assert.deepEqual(withoutSeeds.candidates, []);
+  assert.equal(skippedSeeds.probed.has(BASE_CSUSDC_VAULT.toLowerCase()), false);
+
+  const extraProvider = new EmptyProvider(1, 150, {
+    [EXTRA_TOKEN.toLowerCase()]: 42n,
+  });
+  const withExtras = await getWalletPositions({
+    provider: extraProvider as unknown as Provider,
+    chainId: 1,
+    walletAddress: WALLET,
+    discoverySource: new RecordingSource((request) => emptyDiscovery(request.chainId, 150)),
+    extraCandidateAddresses: [EXTRA_TOKEN],
+    includeSeededVaults: false,
+    multicallAddress: null,
+  });
+  assert.deepEqual(withExtras.candidates, [
+    { address: getAddress(EXTRA_TOKEN), balanceRaw: 42n },
+  ]);
+  assert.ok(withExtras.nextDiscoveryState.tokenAddresses.includes(getAddress(EXTRA_TOKEN)));
+
+  const gapToken = "0x00000000000000000000000000000000000000cc";
+  const gapFill = await getWalletPositions({
+    provider: new EmptyProvider(1, 150) as unknown as Provider,
+    chainId: 1,
+    walletAddress: WALLET,
+    discoverySource: new RecordingSource((request) => emptyDiscovery(request.chainId, 150)),
+    extraCandidateTokens: [{ address: gapToken, balanceRaw: 7n }],
+    includeSeededVaults: false,
+    multicallAddress: null,
+  });
+  assert.deepEqual(gapFill.candidates, [
+    { address: getAddress(gapToken), balanceRaw: 7n },
+  ]);
+  assert.ok(gapFill.nextDiscoveryState.tokenAddresses.includes(getAddress(gapToken)));
+
+  const rpcWins = await getWalletPositions({
+    provider: new EmptyProvider(1, 150, {
+      [EXTRA_TOKEN.toLowerCase()]: 99n,
+    }) as unknown as Provider,
+    chainId: 1,
+    walletAddress: WALLET,
+    discoverySource: new RecordingSource((request) => emptyDiscovery(request.chainId, 150)),
+    extraCandidateAddresses: [EXTRA_TOKEN],
+    extraCandidateTokens: [{ address: EXTRA_TOKEN, balanceRaw: 1n }],
+    includeSeededVaults: false,
+    multicallAddress: null,
+  });
+  assert.deepEqual(rpcWins.candidates, [
+    { address: getAddress(EXTRA_TOKEN), balanceRaw: 99n },
+  ]);
+
+  const staleIndexer = await getWalletPositions({
+    provider: new EmptyProvider(8453, 8500) as unknown as Provider,
+    chainId: 8453,
+    walletAddress: WALLET,
+    discoverySource: new RecordingSource((request) => emptyDiscovery(request.chainId, 8500)),
+    extraCandidateTokens: [{ address: BASE_CSUSDC_VAULT, balanceRaw: 7n }],
+    multicallAddress: null,
+  });
+  assert.deepEqual(staleIndexer.candidates, []);
+
+  await assert.rejects(
+    getWalletPositions({
+      provider: new EmptyProvider(1) as unknown as Provider,
+      chainId: 1,
+      walletAddress: WALLET,
+      discoverySource: new RecordingSource((request) => emptyDiscovery(request.chainId)),
+      adapterConcurrency: 0,
+      includeSeededVaults: false,
+      multicallAddress: null,
+    }),
+    /adapterConcurrency must be a positive integer/,
+  );
+
+  const store = createMemoryDiscoveryStore();
+  const storeSource = new RecordingSource((request) => emptyDiscovery(request.chainId, 120));
+  await getWalletPositions({
+    provider: new EmptyProvider(1, 120) as unknown as Provider,
+    chainId: 1,
+    walletAddress: WALLET,
+    discoverySource: storeSource,
+    discoveryStore: store,
+    includeSeededVaults: false,
+    includeAaveV3: false,
+    multicallAddress: null,
+  });
+  assert.deepEqual(await store.get(1, WALLET), {
+    tokenAddresses: [],
+    indexedThroughBlock: 120,
+  });
+  const replaySource = new RecordingSource((request) => emptyDiscovery(request.chainId, 120));
+  const replayed = await getWalletPositions({
+    provider: new EmptyProvider(1, 120) as unknown as Provider,
+    chainId: 1,
+    walletAddress: WALLET,
+    discoverySource: replaySource,
+    discoveryStore: store,
+    includeSeededVaults: false,
+    includeAaveV3: false,
+    multicallAddress: null,
+  });
+  assert.equal(replaySource.requests.length, 0, "stored watermark skips SQD");
+  assert.equal(replayed.discovery.status, "complete");
+
+  const overrideSource = new RecordingSource((request) => emptyDiscovery(request.chainId, 150));
+  await getWalletPositions({
+    provider: new EmptyProvider(1, 150) as unknown as Provider,
+    chainId: 1,
+    walletAddress: WALLET,
+    discoverySource: overrideSource,
+    discoveryStore: store,
+    previousDiscoveryState: {
+      tokenAddresses: [],
+      indexedThroughBlock: 100,
+    },
+    includeSeededVaults: false,
+    includeAaveV3: false,
+    multicallAddress: null,
+  });
+  assert.equal(overrideSource.requests[0].fromBlock, 101);
+  assert.deepEqual(await store.get(1, WALLET), {
+    tokenAddresses: [],
+    indexedThroughBlock: 150,
+  });
+
+  console.log("wallet positions API: assertions passed");
 }
 
 main().catch((error) => {

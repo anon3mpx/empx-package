@@ -55,6 +55,9 @@ const SUITES: TestSuite[] = [
   { name: "Positions Wallet Harness Config (unit)", file: "src/tests/positions.wallets.config.test.ts", needsRpc: false, slow: false },
   { name: "Position Detector Concurrency (unit)", file: "src/positions/discoverPositions.concurrency.test.ts", needsRpc: false, slow: false },
   { name: "Wallet Positions API (unit)", file: "src/positions/getWalletPositions.test.ts", needsRpc: false, slow: false },
+  { name: "ERC-4626 Vault Registry (unit)", file: "src/positions/erc4626Vaults.test.ts", needsRpc: false, slow: false },
+  { name: "Aave V3 User Discovery (unit)", file: "src/positions/aaveV3Discovery.test.ts", needsRpc: false, slow: false },
+  { name: "Wallet Discovery Store (unit)", file: "src/positions/discovery/store.test.ts", needsRpc: false, slow: false },
 ];
 
 const skipRpc = process.argv.includes("--no-rpc") || process.env.SKIP_RPC_TESTS === "1";

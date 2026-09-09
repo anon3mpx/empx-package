@@ -10,6 +10,7 @@ import {
   mergeDiscoveryState,
   normalizeDiscoveryState,
 } from "./discovery/state.js";
+import type { WalletDiscoveryStore } from "./discovery/store.js";
 import type {
   DiscoveryWarning,
   WalletDiscoveryState,
@@ -18,6 +19,8 @@ import type {
 } from "./discovery/types.js";
 import { SqdTransferDiscoverySource } from "./discovery/sqdTransferSource.js";
 import { awaitWithAbort } from "./discovery/awaitWithAbort.js";
+import { discoverAaveV3UserTokens } from "./aaveV3Discovery.js";
+import { getErc4626VaultAddresses } from "./erc4626Vaults.js";
 import type { CandidateToken, DetectedPosition } from "./types.js";
 
 export const SQD_POSITION_CHAIN_IDS = [
@@ -54,11 +57,24 @@ export interface GetWalletPositionsOptions {
   chainId: number;
   walletAddress: string;
   previousDiscoveryState?: WalletDiscoveryState;
+  /** Caller-owned store. Loads previous state when `previousDiscoveryState` is
+   *  omitted, and always saves `nextDiscoveryState` after the call. */
+  discoveryStore?: WalletDiscoveryStore;
   /** Optional source override for self-hosted SQD or deterministic testing. */
   discoverySource?: PositionDiscoverySource;
   /** Caller cancellation. Internal SQD work is also capped by a package-owned deadline. */
   signal?: AbortSignal;
   multicallAddress?: string | null;
+  /** Extra ERC-20 addresses to `balanceOf` alongside SQD discoveries and seeded vaults. */
+  extraCandidateAddresses?: string[];
+  /** Extra current balances from an indexer. RPC reads win for probed addresses. */
+  extraCandidateTokens?: CandidateToken[];
+  /** Independent adapter families queried concurrently. Defaults to 1 for public RPCs. */
+  adapterConcurrency?: number;
+  /** Probe the chain-scoped ERC-4626 vault seed list. Defaults to true. */
+  includeSeededVaults?: boolean;
+  /** Discover Aave V3 aToken / debt-token balances via ProtocolDataProvider. Defaults to true. */
+  includeAaveV3?: boolean;
 }
 
 export interface GetWalletPositionsResult {
@@ -75,6 +91,11 @@ export interface WalletPositionsChainInput {
   provider: Provider;
   previousDiscoveryState?: WalletDiscoveryState;
   multicallAddress?: string | null;
+  extraCandidateAddresses?: string[];
+  extraCandidateTokens?: CandidateToken[];
+  adapterConcurrency?: number;
+  includeSeededVaults?: boolean;
+  includeAaveV3?: boolean;
 }
 
 export interface GetWalletPositionsAcrossChainsOptions {
@@ -82,6 +103,9 @@ export interface GetWalletPositionsAcrossChainsOptions {
   chains: WalletPositionsChainInput[];
   /** Shared source override. The default SQD source is stateless and safe to share. */
   discoverySource?: PositionDiscoverySource;
+  /** Shared caller-owned store applied to every chain unless that chain
+   *  already passed `previousDiscoveryState`. */
+  discoveryStore?: WalletDiscoveryStore;
   signal?: AbortSignal;
 }
 
@@ -124,14 +148,52 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function uniqueChecksumAddresses(addresses: readonly string[]): string[] {
+  const unique = new Map<string, string>();
+  for (const address of addresses) {
+    const checksum = getAddress(address);
+    const key = checksum.toLowerCase();
+    if (!unique.has(key)) unique.set(key, checksum);
+  }
+  return [...unique.values()];
+}
+
+function mergeCandidateTokens(
+  discovered: readonly CandidateToken[],
+  extra: readonly CandidateToken[] | undefined,
+  probedAddresses: readonly string[],
+): CandidateToken[] {
+  const merged = new Map<string, CandidateToken>();
+  for (const token of discovered) {
+    const checksum = getAddress(token.address);
+    merged.set(checksum.toLowerCase(), { address: checksum, balanceRaw: token.balanceRaw });
+  }
+  const probed = new Set(probedAddresses.map((address) => address.toLowerCase()));
+  if (extra) {
+    for (const token of extra) {
+      if (token.balanceRaw <= 0n) continue;
+      const checksum = getAddress(token.address);
+      const key = checksum.toLowerCase();
+      // RPC already decided this address (nonzero, zero, or failed read).
+      if (probed.has(key) || merged.has(key)) continue;
+      merged.set(key, { address: checksum, balanceRaw: token.balanceRaw });
+    }
+  }
+  return [...merged.values()];
+}
+
 export async function getWalletPositions(
   options: GetWalletPositionsOptions,
 ): Promise<GetWalletPositionsResult> {
   const chainId = requireSqdPositionChainId(options.chainId);
   const walletAddress = getAddress(options.walletAddress);
   const source = options.discoverySource ?? new SqdTransferDiscoverySource();
+  const storedState = options.previousDiscoveryState === undefined
+    && options.discoveryStore !== undefined
+    ? await options.discoveryStore.get(chainId, walletAddress)
+    : undefined;
   const previousState = normalizeDiscoveryState(
-    options.previousDiscoveryState ?? { tokenAddresses: [] },
+    options.previousDiscoveryState ?? storedState ?? { tokenAddresses: [] },
   );
 
   await assertProviderChain(options.provider, chainId);
@@ -142,10 +204,24 @@ export async function getWalletPositions(
   let discoveryStatus: WalletPositionsDiscoveryStatus = "unavailable";
   const discoveryWarnings: DiscoveryWarning[] = [];
   const signal = timeoutSignal(options.signal);
+  const includeSeededVaults = options.includeSeededVaults ?? true;
+  const includeAaveV3 = options.includeAaveV3 ?? true;
+  const extraCandidateTokens = options.extraCandidateTokens ?? [];
 
-  if ((previousState.indexedThroughBlock ?? -1) >= targetBlock) {
-    discoveryStatus = "complete";
-  } else {
+  const aavePromise = includeAaveV3
+    ? discoverAaveV3UserTokens({
+        provider: options.provider,
+        chainId,
+        walletAddress,
+        multicallAddress: options.multicallAddress,
+      }).catch(() => [] as CandidateToken[])
+    : Promise.resolve([] as CandidateToken[]);
+
+  async function discoverFromSqd(): Promise<void> {
+    if ((previousState.indexedThroughBlock ?? -1) >= targetBlock) {
+      discoveryStatus = "complete";
+      return;
+    }
     try {
       const discovery = await awaitWithAbort(
         source.discoverTokenAddresses({
@@ -187,33 +263,56 @@ export async function getWalletPositions(
         : "partial";
       discoveryWarnings.push({
         code: "SOURCE_UNAVAILABLE",
-        message: `SQD position discovery unavailable; returning positions from known contracts: ${errorMessage(error)}`,
+        message: `SQD position discovery unavailable; returning positions from protocol seeds and known contracts: ${errorMessage(error)}`,
       });
     }
   }
 
+  const [, aaveCandidates] = await Promise.all([discoverFromSqd(), aavePromise]);
+
+  const probeAddresses = uniqueChecksumAddresses([
+    ...state.tokenAddresses,
+    ...(includeSeededVaults ? getErc4626VaultAddresses(chainId) : []),
+    ...(options.extraCandidateAddresses ?? []),
+  ]);
   const balances = await resolveCandidateBalancesAfterChainValidation({
     provider: options.provider,
     chainId,
     walletAddress,
-    tokenAddresses: state.tokenAddresses,
+    tokenAddresses: probeAddresses,
     multicallAddress: options.multicallAddress,
   });
+  const candidates = mergeCandidateTokens(
+    mergeCandidateTokens(balances.candidates, extraCandidateTokens, probeAddresses),
+    aaveCandidates,
+    probeAddresses,
+  );
+  state = {
+    ...state,
+    tokenAddresses: uniqueChecksumAddresses([
+      ...state.tokenAddresses,
+      ...candidates.map((token) => token.address),
+    ]),
+  };
   const positions = await discoverPositions({
     provider: options.provider,
     chainId,
     walletAddress,
-    candidateTokens: balances.candidates,
+    candidateTokens: candidates,
     multicallAddress: options.multicallAddress,
     nftDiscoverySource: sourceSupportsNftDiscovery(source) ? source : undefined,
-    adapterConcurrency: DEFAULT_ADAPTER_CONCURRENCY,
+    adapterConcurrency: options.adapterConcurrency ?? DEFAULT_ADAPTER_CONCURRENCY,
   });
+
+  if (options.discoveryStore !== undefined) {
+    await options.discoveryStore.set(chainId, walletAddress, state);
+  }
 
   return {
     walletAddress,
     chainId,
     positions,
-    candidates: balances.candidates,
+    candidates,
     discovery: {
       status: discoveryStatus,
       source: discoverySource,
@@ -251,6 +350,7 @@ export async function getWalletPositionsAcrossChains(
           ...chain,
           walletAddress,
           discoverySource: source,
+          discoveryStore: options.discoveryStore,
           signal: options.signal,
         });
       } catch (error) {

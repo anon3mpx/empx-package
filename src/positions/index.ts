@@ -23,7 +23,18 @@ export { discoverPositions } from "./discoverPositions.js";
 export type { DiscoverPositionsOptions } from "./discoverPositions.js";
 
 export { detectErc4626Positions } from "./erc4626Adapter.js";
+export {
+  BASE_CSUSDC_VAULT,
+  ERC4626_VAULTS,
+  getErc4626VaultAddresses,
+  getErc4626Vaults,
+} from "./erc4626Vaults.js";
+export type { Erc4626VaultEntry } from "./erc4626Vaults.js";
 export { detectAaveAtokenPositions } from "./aaveAdapter.js";
+export { discoverAaveV3UserTokens } from "./aaveV3Discovery.js";
+export type { DiscoverAaveV3UserTokensOptions } from "./aaveV3Discovery.js";
+export { getAaveV3Pool, AAVE_V3_POOLS } from "./aaveV3Pools.js";
+export type { AaveV3ChainConfig } from "./aaveV3Pools.js";
 export { detectCompoundV2Positions } from "./compoundV2Adapter.js";
 export { detectUniV2LpPositions } from "./uniV2LpAdapter.js";
 export { detectCurvePositions } from "./curveAdapter.js";
@@ -87,6 +98,11 @@ export {
   mergeDiscoveryState,
   normalizeDiscoveryState,
 } from "./discovery/state.js";
+export {
+  createMemoryDiscoveryStore,
+  discoveryStateKey,
+} from "./discovery/store.js";
+export type { WalletDiscoveryStore } from "./discovery/store.js";
 export {
   assertProviderChain,
   resolveCandidateBalances,

@@ -9,6 +9,12 @@ export type {
   SqdTransferDiscoverySourceOptions,
 } from "./discovery/sqdTransferSource.js";
 export {
+  createMemoryDiscoveryStore,
+  discoveryStateKey,
+} from "./discovery/store.js";
+export type { WalletDiscoveryStore } from "./discovery/store.js";
+export { createJsonFileDiscoveryStore } from "./discovery/jsonFileStore.js";
+export {
   SQD_POSITION_CHAIN_IDS,
   getWalletPositions,
   getWalletPositionsAcrossChains,

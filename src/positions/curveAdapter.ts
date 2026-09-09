@@ -8,9 +8,9 @@
 // Interface note: Curve has two historical coin-index ABI variants —
 // `coins(uint256)` (newer factory/stableswap-ng pools) and `coins(int128)`
 // (older Vyper pools). We try uint256 first, fall back to int128. There is
-// no reliable `N_COINS()` getter across all variants, so we probe `coins(i)`
-// incrementally (i = 0..7, Curve's historical max pool size) and stop at the
-// first revert — this IS the detection signal (a non-Curve token will fail
+// no reliable `N_COINS()` getter across all variants, so we probe `coins(0..7)`
+// in one Multicall (Curve's historical max pool size) and stop collecting at
+// the first revert — this IS the detection signal (a non-Curve token will fail
 // at i=0 already).
 //
 // Valuation: pro-rata share of each underlying balance — `balances(i) *
@@ -70,11 +70,20 @@ async function probeCoins(
     { iface: POOL_IFACE_U256, indexType: "uint256" as const },
     { iface: POOL_IFACE_I128, indexType: "int128" as const },
   ]) {
+    const calls = Array.from({ length: MAX_COINS_PROBED }, (_, i) => ({
+      target: address,
+      allowFailure: true,
+      callData: encodeCall(variant.iface, "coins", [i]),
+    }));
+    const results = await batchStaticCall(provider, calls, multicallAddress);
     const coins: string[] = [];
     for (let i = 0; i < MAX_COINS_PROBED; i++) {
-      const call = { target: address, allowFailure: true, callData: encodeCall(variant.iface, "coins", [i]) };
-      const [result] = await batchStaticCall(provider, [call], multicallAddress);
-      const coin = tryDecode<string>(variant.iface, "coins", result.returnData, result.success);
+      const coin = tryDecode<string>(
+        variant.iface,
+        "coins",
+        results[i]?.returnData ?? "0x",
+        results[i]?.success ?? false,
+      );
       if (coin === null) break; // first revert = end of coin list (or wrong variant if i===0)
       coins.push(coin);
     }

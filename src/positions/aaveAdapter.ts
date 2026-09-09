@@ -2,6 +2,9 @@
 // Detects + values Aave V3 aTokens and forks that kept the same interface
 // (Radiant, Spark, Kinza, Seamless, and most Aave-V3-derived money markets —
 // forks typically reuse the AToken.sol contract with light modification).
+// `getWalletPositions()` also seeds official Aave V3 pools and feeds current
+// `getUserReserveData` balances in as candidates, so this adapter no longer
+// depends on Transfer history to see aTokens or variable-debt tokens.
 //
 // IMPORTANT — this is a HEURISTIC, not an EIP. Unlike ERC-4626, there is no
 // formal standard for "this ERC-20 is an interest-bearing lending receipt."

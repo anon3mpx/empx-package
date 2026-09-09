@@ -294,13 +294,25 @@ properties:
 
 ## Recommended Next Change
 
-Implement a Morpho vault candidate source for Base first.
+Implemented: `erc4626Vaults.ts` seeds listed Morpho ERC-4626 vault share
+tokens (Base, Ethereum, Arbitrum), including the documented Base CSUSDC
+canary. `aaveV3Discovery.ts` reads Aave V3 `getUserReserveData` from the
+official ProtocolDataProvider (Ethereum, Base, Arbitrum). Ethereum now also
+seeds Uniswap V3 NPM, Morpho Blue markets, and Compound V3 Comets.
+`getWalletPositions()` runs Aave discovery in parallel with SQD, always
+`balanceOf`s seeded vaults (unless `includeSeededVaults: false`), merges
+`extraCandidateTokens` / `extraCandidateAddresses`, persists held addresses
+into `nextDiscoveryState`, and exposes `adapterConcurrency` (default 1).
+A SQD timeout is `SOURCE_UNAVAILABLE` coverage, not an empty position list.
 
-That fixes the real missed wallet case without creating heavy RPC pressure.
-After that, add diagnostics to `discoverWalletTokens()` so future misses are
-distinguishable:
+Remaining follow-ups:
 
-- no holdings found
-- holdings found but no supported positions
-- scan incomplete because log chunks failed
-- candidate source missing protocol-specific vaults
+- Refresh the vault seed list as new listed Morpho vaults become relevant.
+- Persist `nextDiscoveryState` via `discoveryStore` (memory, JSON file, or a
+  caller-owned Redis/Postgres adapter implementing `WalletDiscoveryStore`).
+- Raise `adapterConcurrency` only with paid RPC capacity.
+- Distinguish future misses as:
+  - no holdings found
+  - holdings found but no supported positions
+  - scan incomplete because log chunks failed
+  - candidate source missing protocol-specific vaults

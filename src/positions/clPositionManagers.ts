@@ -29,6 +29,9 @@ export interface ClPositionManagerEntry {
  * verification trail of each entry).
  */
 export const CL_POSITION_MANAGERS: Record<number, ClPositionManagerEntry[]> = {
+  1: [
+    { label: "Uniswap V3", factory: "0x1F98431c8aD98523631AE4a59f267346ea31F984", positionManager: "0xC36442b4a4522E871399CD717aBDD847Ab11FE88" },
+  ],
   42161: [
     { label: "Uniswap V3", factory: "0x1F98431c8aD98523631AE4a59f267346ea31F984", positionManager: "0xC36442b4a4522E871399CD717aBDD847Ab11FE88" },
     { label: "Camelot V3 (Algebra)", factory: "0x1a3c9B1d2F0529D97f2afC5136Cc23e58f1FD35B", positionManager: "0x00c7f3082833e796A5b3e4Bd59f6642FF44DCD15" },

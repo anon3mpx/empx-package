@@ -1,8 +1,10 @@
 // ─── ERC-4626 vault adapter ─────────────────────────────────────────────────────
 // Auto-detects + values ANY conformant ERC-4626 tokenized vault (Morpho
-// MetaMorpho, Euler, and most yield vaults). Zero protocol-specific code and
-// zero seed list — this is a real EIP with a strict interface, so any
-// candidate ERC-20 that answers `asset()` is treated as a vault share.
+// MetaMorpho, Euler, and most yield vaults). Zero protocol-specific valuation
+// code — this is a real EIP with a strict interface, so any candidate ERC-20
+// that answers `asset()` is treated as a vault share. Known Morpho vault
+// share tokens are seeded in `erc4626Vaults.ts` so `getWalletPositions()` can
+// probe them even when Transfer history never saw the mint.
 //
 // Detection: call `asset()`. Non-4626 tokens don't implement it and the call
 // reverts/fails to decode — we simply skip them (no false-positive risk: a

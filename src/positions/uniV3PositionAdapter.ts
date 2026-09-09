@@ -260,9 +260,9 @@ async function classifyManagerUncached(
     { target: factory, allowFailure: true, callData: encodeCall(ALGEBRA_VARIANT.factoryIface, "poolByPair", ALGEBRA_VARIANT.classifyArgs) },
   ];
   const results = await batchStaticCall(provider, calls, multicallAddress);
-  const uniV3Ok = tryDecode<string>(UNISWAP_V3_VARIANT.factoryIface, "getPool", results[0].returnData, results[0].success) !== null;
-  const tickSpacingKeyOk = tryDecode<string>(SLIPSTREAM_VARIANT.factoryIface, "getPool", results[1].returnData, results[1].success) !== null;
-  const noKeyOk = tryDecode<string>(ALGEBRA_VARIANT.factoryIface, "poolByPair", results[2].returnData, results[2].success) !== null;
+  const uniV3Ok = tryDecode<string>(UNISWAP_V3_VARIANT.factoryIface, "getPool", results[0]?.returnData ?? "0x", results[0]?.success ?? false) !== null;
+  const tickSpacingKeyOk = tryDecode<string>(SLIPSTREAM_VARIANT.factoryIface, "getPool", results[1]?.returnData ?? "0x", results[1]?.success ?? false) !== null;
+  const noKeyOk = tryDecode<string>(ALGEBRA_VARIANT.factoryIface, "poolByPair", results[2]?.returnData ?? "0x", results[2]?.success ?? false) !== null;
 
   if (uniV3Ok) return UNISWAP_V3_VARIANT;
   if (!tickSpacingKeyOk && !noKeyOk) return null; // no known selector matched
