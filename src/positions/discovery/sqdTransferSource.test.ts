@@ -53,6 +53,15 @@ class FakeFactory implements SqdDataSourceFactory {
             address: TOKEN.toLowerCase(),
             topics: [TRANSFER_TOPIC, zeroPadValue("0x01", 32), config.topic2],
           },
+          {
+            address: NFT,
+            topics: [
+              TRANSFER_TOPIC,
+              zeroPadValue("0x01", 32),
+              config.topic2,
+              zeroPadValue(toBeHex(9), 32),
+            ],
+          },
         ],
       }],
     };
@@ -73,6 +82,25 @@ class StallingFactory implements SqdDataSourceFactory {
         };
       },
     };
+  }
+}
+
+class FailingMidStreamFactory implements SqdDataSourceFactory {
+  async getMetadata(): Promise<{ startBlock: number; finalizedHead: number }> {
+    return { startBlock: 0, finalizedHead: 1_000 };
+  }
+
+  async *create(config: SqdStreamConfig): AsyncIterable<SqdBlockBatch> {
+    yield {
+      blocks: [
+        {
+          number: 50,
+          logs: [{ address: TOKEN, topics: [TRANSFER_TOPIC, zeroPadValue("0x01", 32), config.topic2] }],
+        },
+        { number: 400, logs: [] },
+      ],
+    };
+    throw new Error("portal 503");
   }
 }
 
@@ -101,7 +129,8 @@ async function main(): Promise<void> {
     walletAddress: WALLET,
     fromBlock: 101,
   });
-  assert.deepEqual(tokens.tokenAddresses, [TOKEN]);
+  assert.deepEqual(tokens.tokenAddresses, [TOKEN], "ERC-721 transfers are not fungible candidates");
+  assert.equal(tokens.coversHistoryStart, false);
   assert.equal(tokens.complete, true);
   assert.equal(tokens.indexedThroughBlock, 120);
   assert.deepEqual(factory.configs[0], {
@@ -127,6 +156,16 @@ async function main(): Promise<void> {
   );
   assert.equal(factory.configs.length, 2, "unsupported chains never open a stream");
 
+  const fromStart = await source.discoverTokenAddresses({ chainId: 8453, walletAddress: WALLET });
+  assert.equal(fromStart.coversHistoryStart, true);
+
+  const partial = await new SqdTransferDiscoverySource({ factory: new FailingMidStreamFactory() })
+    .discoverTokenAddresses({ chainId: 8453, walletAddress: WALLET });
+  assert.equal(partial.complete, false);
+  assert.equal(partial.indexedThroughBlock, 400, "progress is kept through the last delivered block");
+  assert.deepEqual(partial.tokenAddresses, [TOKEN]);
+  assert.deepEqual(partial.warnings.map((warning) => warning.code), ["PARTIAL_COVERAGE"]);
+
   const abortController = new AbortController();
   const abortTimer = setTimeout(
     () => abortController.abort(new DOMException("test deadline", "TimeoutError")),
@@ -148,7 +187,7 @@ async function main(): Promise<void> {
   );
   clearTimeout(abortTimer);
 
-  console.log("SQD transfer discovery: 22 assertions passed");
+  console.log("SQD transfer discovery: 29 assertions passed");
 }
 
 main().catch((error) => {

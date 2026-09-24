@@ -5,6 +5,29 @@ All notable changes to this SDK are documented here. Format follows
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **RPC tip coverage** — `withRpcTipCoverage()` bridges the gap between the SQD finalized head and the RPC tip with a bounded `eth_getLogs` scan. `getWalletPositions()` uses it by default (`maxTipBlocks`, default 20,000; `0` disables), so tokens and Liquity troves received in the last ~15 minutes are found and coverage reports `complete` at the tip. Results expose `tipScannedThroughBlock`; tip blocks never enter the watermark.
+- **Resumable partial scans** — SQD and RPC sources return the contiguous prefix they covered when a stream fails or the deadline fires, and `mergeDiscoveryState()` persists it. Cold scans of heavy wallets now converge across calls instead of restarting.
+- **`indexedFromBlock` on `WalletDiscoveryState`** — records where the indexed range starts. `getWalletPositions()` only resumes watermarks anchored at the history start (`isAnchoredAtHistoryStart()`), and rescans states written by lookback-limited sources.
+- **Zero-balance pruning** — `pruneZeroBalanceTokens` (default `true`) on `getWalletPositions()` and `pruneZeroBalances` (default `false`) on `discoverWalletTokensDetailed()`. `resolveCandidateBalances()` now also returns `zeroBalanceAddresses`.
+- **`PROTOCOL_DISCOVERY_FAILED` warning** — Aave V3 ProtocolDataProvider failures are reported instead of silently returning no reserves. `discoverAaveV3UserTokens()` gains `signal` and `throwOnFailure` options.
+
+### Changed
+
+- ERC-721 Transfer logs (four topics) are excluded from fungible token discovery in both the SQD and RPC sources.
+- SQD logs are processed as they stream instead of being buffered in memory.
+- `getWalletPositions()` saves discovery state before running position adapters, so an adapter failure no longer discards scan progress.
+- Incomplete discovery results now advance the watermark through their covered prefix when `scannedFromBlock` is passed to `mergeDiscoveryState()`. Calls without it keep the previous complete-only behavior.
+
+### Fixed
+
+- `RpcTransferDiscoverySource` no longer reports block `fromBlock` as covered when the first range fails.
+
+---
+
 ## [2.6.0] - 2026-09-09
 
 ### Added

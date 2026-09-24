@@ -26,6 +26,8 @@ export interface ResolveCandidateBalancesOptions {
 
 export interface ResolveCandidateBalancesResult {
   candidates: CandidateToken[];
+  /** Addresses whose current balance was read successfully as zero. */
+  zeroBalanceAddresses: string[];
   warnings: DiscoveryWarning[];
 }
 
@@ -93,6 +95,7 @@ async function resolveCandidateBalancesInternal(
   const walletAddress = getAddress(options.walletAddress);
   const tokenAddresses = uniqueAddresses(options.tokenAddresses);
   const candidates: CandidateToken[] = [];
+  const zeroBalanceAddresses: string[] = [];
   const warnings: DiscoveryWarning[] = [];
 
   for (let start = 0; start < tokenAddresses.length; start += chunkSize) {
@@ -126,9 +129,11 @@ async function resolveCandidateBalancesInternal(
         });
       } else if (balanceRaw > 0n) {
         candidates.push({ address: chunk[index], balanceRaw });
+      } else {
+        zeroBalanceAddresses.push(chunk[index]);
       }
     }
   }
 
-  return { candidates, warnings };
+  return { candidates, zeroBalanceAddresses, warnings };
 }

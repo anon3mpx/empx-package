@@ -51,6 +51,7 @@ const SUITES: TestSuite[] = [
   { name: "RPC Transfer Discovery (unit)", file: "src/positions/discovery/rpcTransferSource.test.ts", needsRpc: false, slow: false },
   { name: "Wallet Token Discovery (unit)", file: "src/positions/discovery/discoverWalletTokensDetailed.test.ts", needsRpc: false, slow: false },
   { name: "SQD Transfer Discovery (unit)", file: "src/positions/discovery/sqdTransferSource.test.ts", needsRpc: false, slow: false },
+  { name: "RPC Tip Coverage (unit)", file: "src/positions/discovery/tipCoverage.test.ts", needsRpc: false, slow: false },
   { name: "Liquity NFT Discovery (unit)", file: "src/positions/liquityDiscovery.test.ts", needsRpc: false, slow: false },
   { name: "Positions Wallet Harness Config (unit)", file: "src/tests/positions.wallets.config.test.ts", needsRpc: false, slow: false },
   { name: "Position Detector Concurrency (unit)", file: "src/positions/discoverPositions.concurrency.test.ts", needsRpc: false, slow: false },

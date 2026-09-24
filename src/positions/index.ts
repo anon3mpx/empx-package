@@ -95,9 +95,14 @@ export type { DiscoverWalletTokensOptions } from "./walletTokenDiscovery.js";
 
 export {
   getIncrementalFromBlock,
+  isAnchoredAtHistoryStart,
   mergeDiscoveryState,
   normalizeDiscoveryState,
+  pruneZeroBalanceAddresses,
 } from "./discovery/state.js";
+export type { DiscoveryStateUpdate } from "./discovery/state.js";
+export { DEFAULT_MAX_TIP_BLOCKS, withRpcTipCoverage } from "./discovery/tipCoverage.js";
+export type { RpcTipCoverageOptions } from "./discovery/tipCoverage.js";
 export {
   createMemoryDiscoveryStore,
   discoveryStateKey,

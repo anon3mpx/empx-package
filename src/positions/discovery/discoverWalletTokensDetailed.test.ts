@@ -102,12 +102,50 @@ async function main(): Promise<void> {
     },
     multicallAddress: null,
   });
-  assert.equal(incomplete.state.indexedThroughBlock, 100);
+  assert.equal(
+    incomplete.state.indexedThroughBlock,
+    119,
+    "an incomplete result advances through its contiguous covered prefix",
+  );
   assert.deepEqual(incomplete.state.tokenAddresses, [OLD_TOKEN, NEW_TOKEN]);
   assert.deepEqual(incomplete.warnings.map((warning) => warning.code), [
     "PARTIAL_COVERAGE",
     "BALANCE_READ_FAILED",
   ]);
+
+  const noProgress = await discoverWalletTokensDetailed({
+    provider: new BalanceProvider({}) as unknown as Provider,
+    chainId: 8453,
+    walletAddress: WALLET,
+    source: new RecordingSource({
+      ...completeDiscovery,
+      complete: false,
+      indexedThroughBlock: 100,
+    }),
+    previousState: {
+      tokenAddresses: [OLD_TOKEN],
+      indexedThroughBlock: 100,
+    },
+    multicallAddress: null,
+  });
+  assert.equal(noProgress.state.indexedThroughBlock, 100, "no covered prefix keeps the watermark");
+
+  const pruned = await discoverWalletTokensDetailed({
+    provider: new BalanceProvider({
+      [OLD_TOKEN.toLowerCase()]: 0n,
+      [NEW_TOKEN.toLowerCase()]: 5n,
+    }) as unknown as Provider,
+    chainId: 8453,
+    walletAddress: WALLET,
+    source: new RecordingSource(completeDiscovery),
+    previousState: {
+      tokenAddresses: [OLD_TOKEN],
+      indexedThroughBlock: 100,
+    },
+    pruneZeroBalances: true,
+    multicallAddress: null,
+  });
+  assert.deepEqual(pruned.state.tokenAddresses, [NEW_TOKEN], "zero balances are pruned on request");
 
   const initialSource = new RecordingSource(completeDiscovery);
   await discoverWalletTokensDetailed({
@@ -157,7 +195,7 @@ async function main(): Promise<void> {
   );
   assert.equal(wrongChainSource.requests.length, 0);
 
-  console.log("detailed wallet-token discovery: 14 assertions passed");
+  console.log("detailed wallet-token discovery: 16 assertions passed");
 }
 
 main().catch((error) => {

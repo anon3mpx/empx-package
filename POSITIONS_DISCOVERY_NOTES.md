@@ -61,6 +61,31 @@ from genesis. Delete the checkpoint file or choose another path to force a fresh
 scan. Position adapters default to sequential execution in this harness because
 public RPC endpoints can silently degrade interface probes under high concurrency.
 
+## SQD dataset verification (2026-09-24)
+
+Every enabled dataset was checked against the public Portal `metadata`,
+`finalized-head`, and `head` endpoints. All report `start_block: 0`.
+
+| Chain | Dataset | Real-time | Finalized lag behind Portal head |
+|---|---|---|---|
+| Ethereum (`1`) | `ethereum-mainnet` | yes | ~66 blocks |
+| Base (`8453`) | `base-mainnet` | yes | ~416 blocks |
+| Arbitrum (`42161`) | `arbitrum-one` | yes | ~3,250 blocks |
+| Polygon (`137`) | `polygon-mainnet` | yes | ~4 blocks |
+| Avalanche (`43114`) | `avalanche-mainnet` | yes | ~9 blocks |
+| Sonic (`146`) | `sonic-mainnet` | **no** | 0 at Portal, ~4,000 behind the chain RPC tip |
+| Monad (`143`) | `monad-mainnet` | yes | ~5 blocks |
+| HyperEVM (`999`) | `hyperliquid-mainnet` | yes | ~2 blocks |
+| Berachain (`80094`) | `berachain-mainnet` | yes | ~2 blocks |
+
+This proves the datasets exist and serve finalized data. It does not prove
+position coverage on every chain; only Base and Arbitrum have live wallet
+canaries. The Ethereum, Base, and Arbitrum lags (~15 minutes) and the Sonic
+batch lag are bridged by the RPC tip scan in `getWalletPositions()` (default
+limit 20,000 blocks). If Sonic falls further behind than that, results report
+`partial` coverage with a `PARTIAL_COVERAGE` warning rather than silently
+missing recent transfers.
+
 This note captures the current findings around wallet position discovery,
 especially the Base Morpho case for a random wallet.
 
