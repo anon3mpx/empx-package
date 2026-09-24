@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { getAddress, Interface } from "ethers";
+import { getAddress, Interface, zeroPadValue } from "ethers";
 import type { Provider } from "ethers";
 import {
   SQD_POSITION_CHAIN_IDS,
@@ -19,10 +19,13 @@ const EXTRA_TOKEN = "0x00000000000000000000000000000000000000bb";
 const ERC20_IFACE = new Interface([
   "function balanceOf(address) view returns (uint256)",
 ]);
+const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 const BALANCE_OF_SELECTOR = ERC20_IFACE.getFunction("balanceOf")!.selector;
 
 class EmptyProvider {
   readonly probed = new Set<string>();
+  readonly logRanges: Array<[number, number]> = [];
+  tipLogs: Array<{ address: string; topics: string[] }> = [];
 
   constructor(
     readonly chainId: number,
@@ -47,6 +50,11 @@ class EmptyProvider {
 
   async getBlockNumber(): Promise<number> {
     return this.head;
+  }
+
+  async getLogs(filter: { fromBlock: number; toBlock: number }): Promise<Array<{ address: string; topics: string[] }>> {
+    this.logRanges.push([filter.fromBlock, filter.toBlock]);
+    return this.tipLogs;
   }
 }
 
@@ -122,6 +130,7 @@ async function main(): Promise<void> {
   assert.equal(source.requests[0].toBlock, 101);
   assert.deepEqual(single.nextDiscoveryState, {
     tokenAddresses: [],
+    indexedFromBlock: 0,
     indexedThroughBlock: 120,
   });
 
@@ -160,18 +169,128 @@ async function main(): Promise<void> {
     scannedToBlock: 110,
     indexedThroughBlock: 110,
   }));
+  const tipToken = getAddress("0x00000000000000000000000000000000000000dd");
+  const tipProvider = new EmptyProvider(1, 120, { [tipToken.toLowerCase()]: 3n });
+  tipProvider.tipLogs = [
+    { address: tipToken, topics: [TRANSFER_TOPIC, zeroPadValue("0x01", 32), zeroPadValue(WALLET, 32)] },
+    // ERC-721 transfer (four topics) must not become a fungible candidate.
+    { address: EXTRA_TOKEN, topics: [TRANSFER_TOPIC, zeroPadValue("0x01", 32), zeroPadValue(WALLET, 32), zeroPadValue("0x07", 32)] },
+  ];
   const lagging = await getWalletPositions({
-    provider: new EmptyProvider(1, 120) as unknown as Provider,
+    provider: tipProvider as unknown as Provider,
     chainId: 1,
     walletAddress: WALLET,
     discoverySource: laggingSource,
+    includeSeededVaults: false,
+    includeAaveV3: false,
     multicallAddress: null,
   });
-  assert.equal(lagging.discovery.status, "partial");
-  assert.equal(lagging.discovery.indexedThroughBlock, 110);
-  assert.deepEqual(lagging.discovery.warnings.map((warning) => warning.code), [
+  assert.deepEqual(tipProvider.logRanges, [[111, 120]], "only the unfinalized tip is read over RPC");
+  assert.equal(lagging.discovery.status, "complete");
+  assert.equal(lagging.discovery.indexedThroughBlock, 110, "tip blocks never enter the watermark");
+  assert.equal(lagging.discovery.tipScannedThroughBlock, 120);
+  assert.deepEqual(lagging.candidates, [{ address: tipToken, balanceRaw: 3n }]);
+
+  const wideGapProvider = new EmptyProvider(1, 120);
+  const wideGap = await getWalletPositions({
+    provider: wideGapProvider as unknown as Provider,
+    chainId: 1,
+    walletAddress: WALLET,
+    discoverySource: laggingSource,
+    maxTipBlocks: 5,
+    includeSeededVaults: false,
+    includeAaveV3: false,
+    multicallAddress: null,
+  });
+  assert.equal(wideGapProvider.logRanges.length, 0);
+  assert.equal(wideGap.discovery.status, "partial");
+  assert.deepEqual(wideGap.discovery.warnings.map((warning) => warning.code), [
     "PARTIAL_COVERAGE",
   ]);
+
+  const noTipProvider = new EmptyProvider(1, 120);
+  const noTip = await getWalletPositions({
+    provider: noTipProvider as unknown as Provider,
+    chainId: 1,
+    walletAddress: WALLET,
+    discoverySource: laggingSource,
+    maxTipBlocks: 0,
+    includeSeededVaults: false,
+    includeAaveV3: false,
+    multicallAddress: null,
+  });
+  assert.equal(noTipProvider.logRanges.length, 0, "maxTipBlocks 0 disables the tip scan");
+  assert.equal(noTip.discovery.status, "partial");
+
+  const lookbackSource = new RecordingSource((request) => emptyDiscovery(request.chainId, 150));
+  const rebuilt = await getWalletPositions({
+    provider: new EmptyProvider(1, 150) as unknown as Provider,
+    chainId: 1,
+    walletAddress: WALLET,
+    discoverySource: lookbackSource,
+    previousDiscoveryState: {
+      tokenAddresses: [],
+      indexedFromBlock: 90,
+      indexedThroughBlock: 140,
+    },
+    includeSeededVaults: false,
+    includeAaveV3: false,
+    multicallAddress: null,
+  });
+  assert.equal(
+    lookbackSource.requests[0].fromBlock,
+    undefined,
+    "a watermark that does not start at history start is rescanned from the start",
+  );
+  assert.deepEqual(rebuilt.nextDiscoveryState, {
+    tokenAddresses: [],
+    indexedFromBlock: 0,
+    indexedThroughBlock: 150,
+  });
+
+  const pruneProvider = new EmptyProvider(1, 150, { [EXTRA_TOKEN.toLowerCase()]: 0n });
+  const prunedResult = await getWalletPositions({
+    provider: pruneProvider as unknown as Provider,
+    chainId: 1,
+    walletAddress: WALLET,
+    discoverySource: new RecordingSource((request) => emptyDiscovery(request.chainId, 150)),
+    previousDiscoveryState: {
+      tokenAddresses: [EXTRA_TOKEN],
+      indexedThroughBlock: 140,
+    },
+    includeSeededVaults: false,
+    includeAaveV3: false,
+    multicallAddress: null,
+  });
+  assert.deepEqual(prunedResult.nextDiscoveryState.tokenAddresses, [], "zero balances are pruned");
+  const keptResult = await getWalletPositions({
+    provider: pruneProvider as unknown as Provider,
+    chainId: 1,
+    walletAddress: WALLET,
+    discoverySource: new RecordingSource((request) => emptyDiscovery(request.chainId, 150)),
+    previousDiscoveryState: {
+      tokenAddresses: [EXTRA_TOKEN],
+      indexedThroughBlock: 140,
+    },
+    pruneZeroBalanceTokens: false,
+    includeSeededVaults: false,
+    includeAaveV3: false,
+    multicallAddress: null,
+  });
+  assert.deepEqual(keptResult.nextDiscoveryState.tokenAddresses, [getAddress(EXTRA_TOKEN)]);
+
+  const aaveFailure = await getWalletPositions({
+    provider: new EmptyProvider(1, 150) as unknown as Provider,
+    chainId: 1,
+    walletAddress: WALLET,
+    discoverySource: new RecordingSource((request) => emptyDiscovery(request.chainId, 150)),
+    includeSeededVaults: false,
+    multicallAddress: null,
+  });
+  assert.ok(
+    aaveFailure.discovery.warnings.some((warning) => warning.code === "PROTOCOL_DISCOVERY_FAILED"),
+    "an unreadable Aave ProtocolDataProvider is reported, not swallowed",
+  );
 
   await assert.rejects(
     getWalletPositions({
@@ -253,6 +372,7 @@ async function main(): Promise<void> {
       tokenAddresses: [],
       indexedThroughBlock: 99,
     },
+    includeAaveV3: false,
     multicallAddress: null,
   });
   assert.equal(partial.discovery.status, "partial");
@@ -446,6 +566,7 @@ async function main(): Promise<void> {
   });
   assert.deepEqual(await store.get(1, WALLET), {
     tokenAddresses: [],
+    indexedFromBlock: 0,
     indexedThroughBlock: 120,
   });
   const replaySource = new RecordingSource((request) => emptyDiscovery(request.chainId, 120));
@@ -480,6 +601,7 @@ async function main(): Promise<void> {
   assert.equal(overrideSource.requests[0].fromBlock, 101);
   assert.deepEqual(await store.get(1, WALLET), {
     tokenAddresses: [],
+    indexedFromBlock: 0,
     indexedThroughBlock: 150,
   });
 

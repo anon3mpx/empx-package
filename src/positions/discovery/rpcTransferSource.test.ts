@@ -56,10 +56,21 @@ class RangeProvider {
       }];
     }
     return filter.fromBlock === 5_001
-      ? [{
-          address: TOKEN,
-          topics: [TRANSFER_TOPIC, zeroPadValue("0x01", 32), zeroPadValue(WALLET, 32)],
-        }]
+      ? [
+          {
+            address: TOKEN,
+            topics: [TRANSFER_TOPIC, zeroPadValue("0x01", 32), zeroPadValue(WALLET, 32)],
+          },
+          {
+            address: NFT,
+            topics: [
+              TRANSFER_TOPIC,
+              zeroPadValue("0x01", 32),
+              zeroPadValue(WALLET, 32),
+              zeroPadValue(toBeHex(7), 32),
+            ],
+          },
+        ]
       : [];
   }
 }
@@ -91,7 +102,8 @@ async function main(): Promise<void> {
   });
 
   assert.equal(complete.complete, true);
-  assert.deepEqual(complete.tokenAddresses, [TOKEN]);
+  assert.deepEqual(complete.tokenAddresses, [TOKEN], "ERC-721 transfers are not fungible candidates");
+  assert.equal(complete.coversHistoryStart, false);
   assert.ok(complete.warnings.some((warning) => warning.code === "RPC_RANGE_REDUCED"));
   assertExactCoverage(rangeLimitedProvider.successfulRanges, 5_001, 10_000);
   assert.deepEqual(rangeLimitedProvider.filters[0].topics, [
@@ -120,6 +132,24 @@ async function main(): Promise<void> {
       .map(({ fromBlock, toBlock }) => [fromBlock, toBlock]),
     [[0, 499]],
   );
+  assert.equal(partial.coversHistoryStart, true);
+  assert.ok(
+    partial.indexedThroughBlock <= partial.scannedFromBlock,
+    "a failed first range reports no covered prefix",
+  );
+
+  const laterFailure = await new RpcTransferDiscoverySource({
+    providers: [new RangeProvider(500, [1_500, 1_999]) as unknown as Provider],
+    chunkSize: 500,
+    minChunkSize: 500,
+  }).discoverTokenAddresses({
+    chainId: 8453,
+    walletAddress: WALLET,
+    fromBlock: 1_000,
+    toBlock: 2_499,
+  });
+  assert.equal(laterFailure.complete, false);
+  assert.equal(laterFailure.indexedThroughBlock, 1_499, "coverage stops before the first failed range");
 
   const nftProvider = new RangeProvider(2_000);
   const nftSource = new RpcTransferDiscoverySource({
@@ -137,7 +167,7 @@ async function main(): Promise<void> {
   assert.deepEqual(nft.tokenIds, [7n]);
   assert.equal(nftProvider.filters[0].address, NFT);
 
-  console.log("RPC transfer discovery: 11 assertions passed");
+  console.log("RPC transfer discovery: 16 assertions passed");
 }
 
 main().catch((error) => {

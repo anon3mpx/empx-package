@@ -133,8 +133,27 @@ A SQD timeout reports `unavailable` coverage but still returns protocol-seeded
 positions. Pass `extraCandidateTokens` or `extraCandidateAddresses` to add
 indexer balances. Adapter concurrency defaults to `1` for public RPCs.
 
+SQD serves finalized blocks only, which trail the chain tip by roughly 15
+minutes. The blocks between the SQD finalized head and the RPC tip are read with
+one bounded `eth_getLogs` scan (up to `maxTipBlocks`, default 20,000; `0`
+disables it), so recent deposits appear immediately. Those tip blocks are
+reported as `discovery.tipScannedThroughBlock` and never enter the persisted
+watermark, which keeps stored state reorg-safe.
+
+If a cold scan hits the discovery deadline, the blocks already streamed are
+kept as a contiguous prefix of the saved watermark. Heavy wallets therefore
+converge over a few calls instead of restarting every time. Tokens whose
+current balance reads as zero are dropped from `nextDiscoveryState`
+(`pruneZeroBalanceTokens`, default `true`); a later transfer or mint brings
+them back through the next incremental scan. ERC-721 transfers are not treated
+as fungible candidates. An unreadable Aave ProtocolDataProvider is reported as
+a `PROTOCOL_DISCOVERY_FAILED` warning.
+
 `getWalletPositionsAcrossChains()` returns the combined `positions`, individual
 chain `results`, isolated `failures`, and an overall `complete` flag.
+
+`positions/sqd` requires Node.js 22+. The core `empx-swap-sdk/positions` entry
+point stays browser-compatible and does not load `@subsquid/evm-stream`.
 
 These methods support Ethereum (`1`), Base (`8453`), Arbitrum
 (`42161`), Polygon (`137`), Avalanche (`43114`), Sonic (`146`), Monad (`143`),
