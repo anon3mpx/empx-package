@@ -68,7 +68,7 @@ let totalPassed = 0;
 let totalFailed = 0;
 let totalSkipped = 0;
 
-console.log("═══ empx-swap-sdk v2.6.0 Test Suite ═══\n");
+console.log("═══ empx-swap-sdk v2.7.0 Test Suite ═══\n");
 
 for (const suite of SUITES) {
   if (skipRpc && suite.needsRpc) {
