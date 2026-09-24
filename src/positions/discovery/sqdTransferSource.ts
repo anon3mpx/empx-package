@@ -156,25 +156,21 @@ implements WalletTokenDiscoverySource, WalletNftDiscoverySource {
   async discoverTokenAddresses(
     request: WalletTokenDiscoveryRequest,
   ): Promise<WalletTokenAddressDiscoveryResult> {
-    const scan = await this.scan(request);
     const tokenAddresses = new Map<string, string>();
-    for (const block of scan.batches.flatMap((batch) => batch.blocks)) {
-      for (const log of block.logs) {
-        const address = getAddress(log.address);
-        if (!tokenAddresses.has(address.toLowerCase())) {
-          tokenAddresses.set(address.toLowerCase(), address);
-        }
+    const scan = await this.scan(request, undefined, (log) => {
+      // ERC-721 Transfer shares the ERC-20 signature but indexes tokenId as a
+      // fourth topic. Those contracts are NFT collections, not fungible tokens.
+      if (log.topics.length !== 3) return;
+      const address = getAddress(log.address);
+      if (!tokenAddresses.has(address.toLowerCase())) {
+        tokenAddresses.set(address.toLowerCase(), address);
       }
-    }
+    });
 
     return {
       source: "sqd-portal",
       tokenAddresses: [...tokenAddresses.values()],
-      scannedFromBlock: scan.fromBlock,
-      scannedToBlock: scan.toBlock,
-      indexedThroughBlock: scan.toBlock,
-      complete: true,
-      warnings: scan.warnings,
+      ...scan,
     };
   }
 
@@ -182,35 +178,35 @@ implements WalletTokenDiscoverySource, WalletNftDiscoverySource {
     request: WalletNftDiscoveryRequest,
   ): Promise<WalletNftTokenIdDiscoveryResult> {
     const contractAddress = getAddress(request.contractAddress);
-    const scan = await this.scan(request, contractAddress);
     const tokenIds = new Map<string, bigint>();
-    for (const block of scan.batches.flatMap((batch) => batch.blocks)) {
-      for (const log of block.logs) {
-        const topic = log.topics[3];
-        if (topic === undefined) continue;
-        const tokenId = BigInt(topic);
-        if (!tokenIds.has(tokenId.toString())) tokenIds.set(tokenId.toString(), tokenId);
-      }
-    }
+    const scan = await this.scan(request, contractAddress, (log) => {
+      const topic = log.topics[3];
+      if (topic === undefined) return;
+      const tokenId = BigInt(topic);
+      if (!tokenIds.has(tokenId.toString())) tokenIds.set(tokenId.toString(), tokenId);
+    });
 
     return {
       source: "sqd-portal",
       tokenIds: [...tokenIds.values()],
-      scannedFromBlock: scan.fromBlock,
-      scannedToBlock: scan.toBlock,
-      indexedThroughBlock: scan.toBlock,
-      complete: true,
-      warnings: scan.warnings,
+      ...scan,
     };
   }
 
+  /** Streams matching logs into `visit` as they arrive (nothing is buffered).
+   *  If the stream fails or is aborted after some batches, the blocks already
+   *  delivered are a contiguous prefix, so the result is returned as
+   *  incomplete with `indexedThroughBlock` at the last delivered block. */
   private async scan(
     request: WalletTokenDiscoveryRequest,
-    contractAddress?: string,
+    contractAddress: string | undefined,
+    visit: (log: SqdStreamLog) => void,
   ): Promise<{
-    batches: SqdBlockBatch[];
-    fromBlock: number;
-    toBlock: number;
+    scannedFromBlock: number;
+    scannedToBlock: number;
+    indexedThroughBlock: number;
+    complete: boolean;
+    coversHistoryStart: boolean;
     warnings: DiscoveryWarning[];
   }> {
     throwIfAborted(request.signal);
@@ -231,11 +227,14 @@ implements WalletTokenDiscoverySource, WalletNftDiscoverySource {
     assertBlock(requestedTo, "toBlock");
     const fromBlock = Math.max(requestedFrom, metadata.startBlock);
     const toBlock = Math.min(requestedTo, metadata.finalizedHead);
+    const coversHistoryStart = requestedFrom <= metadata.startBlock;
     if (fromBlock > toBlock) {
       return {
-        batches: [],
-        fromBlock: metadata.finalizedHead,
-        toBlock: metadata.finalizedHead,
+        scannedFromBlock: metadata.finalizedHead,
+        scannedToBlock: metadata.finalizedHead,
+        indexedThroughBlock: metadata.finalizedHead,
+        complete: true,
+        coversHistoryStart: false,
         warnings: [],
       };
     }
@@ -248,7 +247,7 @@ implements WalletTokenDiscoverySource, WalletNftDiscoverySource {
       topic2: zeroPadValue(getAddress(request.walletAddress), 32),
       ...(contractAddress ? { contractAddress } : {}),
     };
-    const batches: SqdBlockBatch[] = [];
+    let coveredThrough = fromBlock - 1;
     const iterator = this.factory.create(config)[Symbol.asyncIterator]();
     let exhausted = false;
     try {
@@ -259,16 +258,41 @@ implements WalletTokenDiscoverySource, WalletNftDiscoverySource {
           break;
         }
         throwIfAborted(request.signal);
-        batches.push(next.value);
+        for (const block of next.value.blocks) {
+          for (const log of block.logs) visit(log);
+          if (block.number > coveredThrough) coveredThrough = Math.min(block.number, toBlock);
+        }
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`SOURCE_UNAVAILABLE: SQD stream failed: ${message}`);
+      if (coveredThrough <= fromBlock) {
+        throw new Error(`SOURCE_UNAVAILABLE: SQD stream failed: ${message}`);
+      }
+      return {
+        scannedFromBlock: fromBlock,
+        scannedToBlock: toBlock,
+        indexedThroughBlock: coveredThrough,
+        complete: false,
+        coversHistoryStart,
+        warnings: [{
+          code: "PARTIAL_COVERAGE",
+          message: `SQD stream stopped after block ${coveredThrough}: ${message}`,
+          fromBlock: coveredThrough + 1,
+          toBlock,
+        }],
+      };
     } finally {
       if (!exhausted && iterator.return !== undefined) {
         void iterator.return().catch(() => undefined);
       }
     }
-    return { batches, fromBlock, toBlock, warnings: [] };
+    return {
+      scannedFromBlock: fromBlock,
+      scannedToBlock: toBlock,
+      indexedThroughBlock: toBlock,
+      complete: true,
+      coversHistoryStart,
+      warnings: [],
+    };
   }
 }

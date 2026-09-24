@@ -20,6 +20,16 @@ export interface DiscoverAaveV3UserTokensOptions {
   chainId: number;
   walletAddress: string;
   multicallAddress?: string | null;
+  signal?: AbortSignal;
+  /** Throw instead of returning [] when the configured ProtocolDataProvider
+   *  cannot be read, so callers can surface a warning. Defaults to false. */
+  throwOnFailure?: boolean;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  if (signal.reason instanceof Error) throw signal.reason;
+  throw new Error("Operation aborted");
 }
 
 function reserveAddress(row: unknown): string | null {
@@ -43,8 +53,8 @@ function asAddress(value: unknown): string | null {
 /**
  * Current Aave V3 aToken / debt-token balances for a wallet, discovered
  * from ProtocolDataProvider rather than Transfer logs. Failures return []
- * (no warning) so a missing or reverting provider never empties the rest
- * of `getWalletPositions()`.
+ * unless `throwOnFailure` is set; `getWalletPositions()` sets it and reports
+ * the failure as a `PROTOCOL_DISCOVERY_FAILED` warning.
  */
 export async function discoverAaveV3UserTokens(
   options: DiscoverAaveV3UserTokensOptions,
@@ -56,6 +66,7 @@ export async function discoverAaveV3UserTokens(
     ? DEFAULT_MULTICALL3_ADDRESS
     : options.multicallAddress;
   const walletAddress = getAddress(options.walletAddress);
+  throwIfAborted(options.signal);
 
   const [reservesResult] = await batchStaticCall(
     options.provider,
@@ -72,7 +83,15 @@ export async function discoverAaveV3UserTokens(
     reservesResult?.returnData ?? "0x",
     reservesResult?.success ?? false,
   );
-  if (reserves === null || reserves.length === 0) return [];
+  if (reserves === null) {
+    if (options.throwOnFailure) {
+      throw new Error(
+        `Aave V3 ProtocolDataProvider ${config.protocolDataProvider} getAllReservesTokens() failed`,
+      );
+    }
+    return [];
+  }
+  if (reserves.length === 0) return [];
 
   const assets: string[] = [];
   for (const row of reserves) {
@@ -91,6 +110,7 @@ export async function discoverAaveV3UserTokens(
     allowFailure: true,
     callData: encodeCall(DATA_PROVIDER_IFACE, "getUserReserveData", [asset, walletAddress]),
   }));
+  throwIfAborted(options.signal);
   const userResults = await batchStaticCall(options.provider, userCalls, multicallAddress);
 
   const active: Array<{
@@ -120,6 +140,7 @@ export async function discoverAaveV3UserTokens(
     allowFailure: true,
     callData: encodeCall(DATA_PROVIDER_IFACE, "getReserveTokensAddresses", [entry.asset]),
   }));
+  throwIfAborted(options.signal);
   const tokenResults = await batchStaticCall(options.provider, tokenCalls, multicallAddress);
 
   const candidates: CandidateToken[] = [];

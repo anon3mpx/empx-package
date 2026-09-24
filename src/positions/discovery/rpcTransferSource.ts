@@ -100,6 +100,9 @@ implements WalletTokenDiscoverySource, WalletNftDiscoverySource {
     const scan = await this.scan(filter, fromBlock, toBlock, request.signal);
     const addresses = new Map<string, string>();
     for (const log of scan.logs) {
+      // ERC-721 Transfer shares the ERC-20 signature but indexes tokenId as a
+      // fourth topic. Those contracts are NFT collections, not fungible tokens.
+      if (log.topics.length !== 3) continue;
       const address = getAddress(log.address);
       if (!addresses.has(address.toLowerCase())) {
         addresses.set(address.toLowerCase(), address);
@@ -113,6 +116,7 @@ implements WalletTokenDiscoverySource, WalletNftDiscoverySource {
       scannedToBlock: toBlock,
       indexedThroughBlock: this.indexedThrough(scan, fromBlock, toBlock),
       complete: scan.failedRanges.length === 0,
+      coversHistoryStart: fromBlock === 0,
       warnings: scan.warnings,
     };
   }
@@ -142,6 +146,7 @@ implements WalletTokenDiscoverySource, WalletNftDiscoverySource {
       scannedToBlock: toBlock,
       indexedThroughBlock: this.indexedThrough(scan, fromBlock, toBlock),
       complete: scan.failedRanges.length === 0,
+      coversHistoryStart: fromBlock === 0,
       warnings: scan.warnings,
     };
   }
@@ -238,6 +243,9 @@ implements WalletTokenDiscoverySource, WalletNftDiscoverySource {
   private indexedThrough(scan: ScanResult, fromBlock: number, toBlock: number): number {
     if (scan.failedRanges.length === 0) return toBlock;
     const firstFailed = Math.min(...scan.failedRanges.map((range) => range.fromBlock));
-    return Math.max(fromBlock, firstFailed - 1);
+    // `firstFailed - 1` can precede `fromBlock` (no progress); clamp only to
+    // keep the height non-negative. Callers treat `<= scannedFromBlock` on an
+    // incomplete result as no usable coverage.
+    return Math.max(0, firstFailed - 1);
   }
 }
