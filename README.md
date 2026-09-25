@@ -417,6 +417,9 @@ The SDK is designed for deterministic, schema-defined, side-effect-controlled
 agent workflows. Agents should build calldata and return it to a signer unless
 the application explicitly grants transaction authority.
 
+Agents without an RPC account can pay per call instead: see
+[x402 RPC Provider](#x402-rpc-provider).
+
 ### Standard Agent Swap Workflow
 
 1. Call `router.getTradeInfo(...)`.
@@ -589,23 +592,133 @@ if (plan.strategy === "permit") {
 
 ## x402 RPC Provider
 
+`createX402Provider()` returns an ethers `JsonRpcProvider` that pays for each
+RPC call in stablecoins using the [x402 protocol](https://github.com/coinbase/x402).
+It replaces an RPC API key with a funded wallet, so an agent or bot can start
+swapping with nothing but a key holding USDC. It is optional and changes only
+where RPC reads go; swap routing, quotes and calldata are unchanged.
+
 ```javascript
+const { Wallet } = require("ethers");
 const {
   createRouter,
   CHAIN_IDS,
   createX402Provider,
-  PRESET_X402_ENDPOINTS,
+  quicknodeX402Endpoint,
 } = require("empx-swap-sdk");
 
 const provider = createX402Provider({
-  endpoint: PRESET_X402_ENDPOINTS.QUICKNODE,
-  paymentSigner,
+  endpoint: quicknodeX402Endpoint(CHAIN_IDS.BASE), // https://x402.quicknode.com/base-mainnet
+  chainId: CHAIN_IDS.BASE,
+  paymentSigner: new Wallet(process.env.X402_PAYMENT_KEY), // holds USDC on Base
+  paymentChainIds: [8453],        // chains the signer is funded on (default: Base)
+  maxPaymentPerCallRaw: 10_000n,  // hard cap per call (default: 0.01 USDC)
+  onPayment: ({ amount, settlement }) => console.log(amount, settlement?.transaction),
 });
 
 const router = createRouter(CHAIN_IDS.BASE, provider);
 ```
 
-Use x402 when your RPC provider requires signed payment headers.
+### What it does on each call
+
+1. Sends the JSON-RPC request unpaid.
+2. If the server answers `402`, reads the payment options from the
+   `PAYMENT-REQUIRED` header (x402 v2) or the response body (v1).
+3. Picks the cheapest supported option on a chain in `paymentChainIds` and
+   refuses anything above `maxPaymentPerCallRaw`.
+4. Signs an EIP-3009 `TransferWithAuthorization` for that amount (random nonce,
+   short validity window) and retries once with `PAYMENT-SIGNATURE` (v2) or
+   `X-PAYMENT` (v1).
+5. Returns the RPC result and reports the settlement receipt to `onPayment`.
+   A second `402` throws. It never pays twice for one call.
+
+Responses other than `402` pass through untouched, so pointing it at a free
+endpoint costs nothing.
+
+### Who pays and what it costs
+
+- The owner of `paymentSigner` pays, per RPC call. EmpX neither pays nor
+  receives anything.
+- `paymentSigner` must be a key held by software (backend, bot or agent).
+  Every call needs a new signature, so a browser wallet would prompt on each one.
+- QuickNode charges **$0.001 per call**, with 1M free calls per wallet per
+  month. One swap makes several RPC calls. For steady production traffic, a
+  normal API-key plan is far cheaper.
+
+### Supported chains
+
+**Chains you can swap on through QuickNode x402:**
+
+| Chain | Chain ID | `quicknodeX402Endpoint()` | Status |
+| --- | --- | --- | --- |
+| Base | 8453 | `base-mainnet` | Supported |
+| Arbitrum | 42161 | `arbitrum-mainnet` | Supported |
+| Optimism | 10 | `optimism-mainnet` | Supported |
+| BSC | 56 | `bsc-mainnet` | Supported |
+| Polygon | 137 | `matic-mainnet` | Supported |
+| Monad | 143 | `monad-mainnet` | Supported |
+| Sonic | 146 | `sonic-mainnet` | Supported |
+| Berachain | 80094 | `bera-mainnet` | Supported |
+| Avalanche | 43114 | — | Offered by QuickNode (`avalanche-mainnet`); EVM path unverified, pass `endpoint` yourself |
+| Sei | 1329 | — | Offered by QuickNode (`sei-pacific`); EVM path unverified, pass `endpoint` yourself |
+| HyperEVM | 999 | — | Offered by QuickNode (`hype-mainnet`); EVM path unverified, pass `endpoint` yourself |
+| PulseChain, Rootstock, ETHW | 369, 30, 10001 | — | Not offered by QuickNode x402 |
+
+**Chains you can pay on** (`paymentChainIds`), independent of the chain you swap on:
+
+| Payment chain | Chain ID | Token |
+| --- | --- | --- |
+| Base (default) | 8453 | USDC |
+| Polygon | 137 | USDC |
+| X Layer | 196 | USDG (untested) |
+| Base Sepolia (testnet) | 84532 | USDC |
+| Polygon Amoy (testnet) | 80002 | USDC |
+
+Other x402 RPC providers work if they speak x402 v1/v2 with the `exact` EVM
+scheme: pass their per-chain URL as `endpoint`.
+
+### Supported and not supported
+
+| Feature | Supported |
+| --- | --- |
+| x402 v1 and v2, `exact` scheme | Yes |
+| EIP-3009 payments (USDC, USDG and other tokens that publish `extra.name`/`extra.version`) | Yes |
+| QuickNode pay-per-request ($0.001 per call) | Yes |
+| QuickNode credit drawdown (~$0.00001 per call, needs sign-in + JWT) | No |
+| Circle Gateway nanopayments | No, skipped during selection |
+| Permit2 / ERC-7710 payment methods | No, skipped during selection |
+| Paying on Solana or other non-EVM chains | No |
+| viem / wagmi transports | No, ethers only |
+| Agent tool schemas (`TOOL_SCHEMAS`) | No. Tool inputs take RPC URLs, so an x402 provider must be built in code and passed to `createRouter()` |
+
+### Options
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `endpoint` | required | x402 RPC URL for one chain |
+| `paymentSigner` | required | ethers `Signer` that signs payments |
+| `chainId` | none | Chain the endpoint serves. Set it: avoids paid `eth_chainId` probes |
+| `paymentChainIds` | `[8453]` | Chains the signer is funded on, in preference order |
+| `maxPaymentPerCallRaw` | `10_000n` | Per-call cap in atomic units (0.01 of a 6-decimal stablecoin) |
+| `batchMaxCount` | `1` | JSON-RPC requests per HTTP request |
+| `dryRun` | `false` | Throw with the option that would be paid, without signing |
+| `onPayment` | none | Called after each paid call with amount, payer and settlement tx |
+
+### Errors
+
+Payment problems throw `EmpxError` with code `X402_PAYMENT_FAILED`
+(`retryable: false`), including through router methods. `context` holds the
+details. Common causes:
+
+- `no supported payment option on chains [...]`: the server offers no EIP-3009
+  option on your `paymentChainIds`.
+- `cheapest option costs X but maxPaymentPerCallRaw is Y`: raise the cap or
+  choose another endpoint.
+- `payment was rejected: insufficient_funds`: fund the signer on the payment chain.
+- `[dryRun] would pay ...`: expected when `dryRun: true`.
+
+For testnet, pay on Base Sepolia with `paymentChainIds: [84532]`. QuickNode's
+faucet at `https://x402.quicknode.com/drip` provides test USDC.
 
 ## Advanced Fees
 
@@ -775,6 +888,7 @@ try {
 | `NO_ROUTE_FOUND` | Yes | No route found, possibly transient RPC state |
 | `QUOTE_EXPIRED` | Yes | Quote TTL elapsed and trade info must be refetched |
 | `SPLIT_UNAVAILABLE` | No | Split routing is disabled in this release |
+| `X402_PAYMENT_FAILED` | No | x402 RPC payment could not be made or was rejected (see [x402 RPC Provider](#x402-rpc-provider)) |
 
 ## Retry and Rate Limits
 
