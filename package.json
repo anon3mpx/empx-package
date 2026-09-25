@@ -88,6 +88,7 @@
     "test:positions:discovery": "node --import tsx src/positions/discovery/state.test.ts && node --import tsx src/positions/discovery/resolveBalances.test.ts && node --import tsx src/positions/discovery/rpcTransferSource.test.ts && node --import tsx src/positions/discovery/discoverWalletTokensDetailed.test.ts && node --import tsx src/positions/discovery/sqdTransferSource.test.ts && node --import tsx src/positions/discovery/tipCoverage.test.ts && node --import tsx src/positions/liquityDiscovery.test.ts",
     "test:positions:wallets": "node --import tsx src/tests/positions.sqd.live.test.ts",
     "test:positions:sqd:live": "npm run test:positions:wallets",
+    "test:x402:live": "tsx scripts/live-test-x402.mts",
     "test:unit": "tsx src/core/splitSolver.test.ts && tsx src/core/splitCalldata.test.ts && tsx src/core/feeTiers.test.ts && tsx src/core/affiliateTiers.test.ts && tsx src/wallet/x402Provider.test.ts",
     "release:check": "npm run typecheck && npm run build && npm run test:all -- --no-rpc && node --import tsx src/tests/package-build.test.ts && npm pack --dry-run --json --cache ./.npm-cache",
     "release:check:live": "npm run test:all",

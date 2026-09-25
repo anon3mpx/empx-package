@@ -5,6 +5,7 @@
 import { ethers } from "ethers";
 import type { Provider } from "ethers";
 import type { ChainConfig, PathResult } from "../types.js";
+import { EmpxError } from "./errors.js";
 
 function resolveToken(address: string, chainConfig: ChainConfig): string {
   return address.toLowerCase() === chainConfig.NATIVE_ADDRESS.toLowerCase()
@@ -61,6 +62,9 @@ export async function findBestPath(
       gasEstimate: result.gasEstimate.toString() as string,
     };
   } catch (err: unknown) {
+    // Transport errors with their own code (e.g. X402_PAYMENT_FAILED) must
+    // not be disguised as a retryable NO_ROUTE_FOUND.
+    if (err instanceof EmpxError) throw err;
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(`findBestPath failed on ${chainConfig.name}: ${msg}`);
   }
