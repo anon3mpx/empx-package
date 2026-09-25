@@ -35,6 +35,7 @@
 import { ethers } from "ethers";
 import type { ChainConfig, CalldataResult, TradeInfo } from "../types.js";
 import type { SplitResult } from "./splitSolver.js";
+import { assertSplitRoutingEnabled } from "./splitFeature.js";
 
 // ─── ABI fragment ─────────────────────────────────────────────────────────────
 //
@@ -148,10 +149,14 @@ export class SplitCalldataError extends Error {
  *   MIXED_KINDS       — legs disagree on Kind in a way the on-chain
  *                       router doesn't support (each kind is a different
  *                       output-token type; mixing breaks aggregation)
+ *
+ * While split routing is disabled this always throws `SPLIT_UNAVAILABLE`.
+ * @deprecated Split routing is disabled in this SDK release and will be replaced by a new split design.
  */
 export function buildSplitMultiSwapCalldata(
   input: BuildSplitCalldataInput,
 ): CalldataResult {
+  assertSplitRoutingEnabled("buildSplitMultiSwapCalldata");
   const { chainConfig, encodedLegs, totalNativeValue } = prepareSplitCalldata(input);
 
   const iface = new ethers.Interface(MULTICALL_ROUTER_ABI as ethers.InterfaceAbi);
@@ -168,11 +173,15 @@ export function buildSplitMultiSwapCalldata(
  * Encodes the V2 multicall entrypoint. The integrator identifier is supplied
  * once for the whole atomic batch; each underlying leg still receives the
  * same protocol fee and recipient as V1.
+ *
+ * While split routing is disabled this always throws `SPLIT_UNAVAILABLE`.
+ * @deprecated Split routing is disabled in this SDK release and will be replaced by a new split design.
  */
 export function buildSplitMultiSwapWithIntegratorCalldata(
   input: BuildSplitCalldataInput,
   integratorId: string,
 ): CalldataResult {
+  assertSplitRoutingEnabled("buildSplitMultiSwapWithIntegratorCalldata");
   if (!ethers.isHexString(integratorId, 32)) {
     throw new SplitCalldataError(
       "INVALID_INTEGRATOR_ID",
@@ -312,6 +321,7 @@ export interface SplitTradeInfoOptions {
   integratorId?: string;
 }
 
+/** Throws `SPLIT_UNAVAILABLE`. @deprecated Split routing is disabled in this SDK release and will be replaced by a new split design. */
 export function buildSplitAggregateTradeInfo(
   split: SplitResult,
   feeBps: string | number | bigint,
@@ -320,6 +330,7 @@ export function buildSplitAggregateTradeInfo(
   quoteTtlMs = 60_000,
   options: SplitTradeInfoOptions = {},
 ): TradeInfo {
+  assertSplitRoutingEnabled("buildSplitAggregateTradeInfo");
   if (split.legs.length === 0) {
     throw new SplitCalldataError("INVALID_LEGS", "SplitResult has no legs");
   }

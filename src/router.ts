@@ -35,6 +35,7 @@ import {
   prepareSplitSwap,
   validatePreparedSplitSwap,
 } from "./core/splitSwap.js";
+import { assertSplitRoutingEnabled, isSplitRoutingEnabled } from "./core/splitFeature.js";
 import {
   validateTradeParams, validateAffiliateConfig,
   assertQuoteNotExpired, isValidAddress,
@@ -286,6 +287,7 @@ function createSingleRouter(
   }
 
   function requireMulticallAddress(): string {
+    assertSplitRoutingEnabled("split approvals");
     const address = chainConfig.MULTICALL_ROUTER_ADDRESS;
     if (!address) {
       throw new EmpxError(
@@ -336,7 +338,7 @@ function createSingleRouter(
     integratorId,
 
     isSplitAvailable() {
-      return Boolean(chainConfig.MULTICALL_ROUTER_ADDRESS);
+      return isSplitRoutingEnabled() && Boolean(chainConfig.MULTICALL_ROUTER_ADDRESS);
     },
 
     findBestPath(amountIn, tokenIn, tokenOut, maxSteps = 3) {
@@ -544,7 +546,7 @@ function createSingleRouter(
       });
     },
 
-    checkSplitAllowance(tokenAddress, ownerAddress, requiredAmount) {
+    async checkSplitAllowance(tokenAddress, ownerAddress, requiredAmount) {
       return checkAllowanceInternal(
         tokenAddress,
         ownerAddress,

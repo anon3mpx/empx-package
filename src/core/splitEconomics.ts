@@ -5,6 +5,7 @@ import type {
   SplitEconomicsMetadata,
 } from "../types.js";
 import { findBestPath } from "./pathfinder.js";
+import { assertSplitRoutingEnabled } from "./splitFeature.js";
 
 export type {
   RouteEconomicsMetadata,
@@ -120,10 +121,12 @@ async function defaultQuoteNativeCostInTokenOut(
   return BigInt(path.amounts.at(-1) ?? "0");
 }
 
+/** Throws `SPLIT_UNAVAILABLE`. @deprecated Split routing is disabled in this SDK release and will be replaced by a new split design. */
 export async function quoteSplitGasCosts(
   input: SplitGasCostQuoteInput,
   dependencies: SplitEconomicsDependencies = {},
 ): Promise<SplitGasCostQuote> {
+  assertSplitRoutingEnabled("quoteSplitGasCosts");
   // A zero single-route estimate means the aggregator did not provide one.
   // Charging it as zero is conservative: the split receives no gas-cost
   // comparison credit while its own full estimated cost is still deducted.
@@ -215,9 +218,11 @@ function assertEconomicsOutput(name: string, value: bigint): void {
   }
 }
 
+/** Throws `SPLIT_UNAVAILABLE`. @deprecated Split routing is disabled in this SDK release and will be replaced by a new split design. */
 export function compareSplitEconomics(
   input: CompareSplitEconomicsInput,
 ): SplitEconomicsMetadata {
+  assertSplitRoutingEnabled("compareSplitEconomics");
   assertEconomicsOutput("singleGrossOutput", input.singleGrossOutput);
   assertEconomicsOutput("singleMinimumOutput", input.singleMinimumOutput);
   assertEconomicsOutput("splitGrossOutput", input.splitGrossOutput);

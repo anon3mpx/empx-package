@@ -199,7 +199,9 @@ export type {
 export { toWagmiTransaction } from "./adapters/wagmi.js";
 export type { WagmiTransactionRequest } from "./adapters/wagmi.js";
 
-// ─── Split routing (Phase 1 — opt-in, additive) ──────────────────────────────
+// ─── Split routing (disabled, deprecated) ────────────────────────────────────
+// Kept for compatibility; every route/calldata entry point throws
+// SPLIT_UNAVAILABLE while split routing is disabled (src/core/splitFeature.ts).
 
 export { findBestSplitRouting } from "./core/splitSolver.js";
 export type {

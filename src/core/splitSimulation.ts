@@ -7,6 +7,7 @@ import type {
 import { ERROR_CODES } from "../types.js";
 import { ERC20_ABI } from "./abi.js";
 import { EmpxError } from "./errors.js";
+import { assertSplitRoutingEnabled } from "./splitFeature.js";
 
 export interface SplitSimulationInput {
   provider: Provider;
@@ -109,10 +110,12 @@ function validationError(
   );
 }
 
+/** Throws `SPLIT_UNAVAILABLE`. @deprecated Split routing is disabled in this SDK release and will be replaced by a new split design. */
 export async function validateSplitExecution(
   input: SplitSimulationInput,
   dependencies: SplitSimulationDependencies = {},
 ): Promise<SplitValidationResult> {
+  assertSplitRoutingEnabled("validateSplitExecution");
   if (!ethers.isAddress(input.sender)) {
     throw validationError("Split validation requires a valid sender address", {
       validation: "sender",

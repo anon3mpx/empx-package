@@ -5,7 +5,16 @@ All notable changes to this SDK are documented here. Format follows
 
 ---
 
-## [2.7.0] - 2026-09-24
+## [2.7.0] - 2026-09-25
+
+### Disabled
+
+- **Split routing is disabled SDK-wide.** The split API remains for compatibility but is deprecated and can no longer discover split routes or produce split calldata:
+  - `isSplitAvailable()` always returns `false`, including on Arbitrum, Base, and Optimism.
+  - `splitSwap()` / `quoteSplitSwap()` with `routing: "auto"` (the default) or `"single"` return the ordinary single-route result; `routing: "split"` throws `SPLIT_UNAVAILABLE`.
+  - `validateSplitSwap()`, `checkSplitAllowance()`, `getSplitApprovalCalldata()`, `getSplitApprovalCalldataForAmount()`, `findBestSplitRouting()`, `buildSplitMultiSwapCalldata()`, `buildSplitMultiSwapWithIntegratorCalldata()`, `buildSplitAggregateTradeInfo()`, `quoteSplitGasCosts()`, `compareSplitEconomics()`, and `validateSplitExecution()` throw or reject with `SPLIT_UNAVAILABLE`.
+  - The multicall deployment config and split implementation are retained, unexported, behind a single internal switch.
+- Live split suites are no longer part of `test:all`; run `npm run test:split` or `test:split:enablement` manually.
 
 ### Added
 
@@ -25,6 +34,8 @@ All notable changes to this SDK are documented here. Format follows
 ### Fixed
 
 - `RpcTransferDiscoverySource` no longer reports block `fromBlock` as covered when the first range fails.
+- `checkSplitAllowance()` now returns a rejected promise instead of throwing synchronously.
+- The Positions Discovery live suite defaults to the Aave V3 Arbitrum Collector again instead of an empty wallet address.
 
 ---
 

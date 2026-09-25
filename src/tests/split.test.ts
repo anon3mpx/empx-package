@@ -10,6 +10,11 @@ import {
   applyProtocolFee,
   pickSwapKind, SwapKind,
 } from "../index.js";
+import { setSplitRoutingEnabledForTesting } from "../core/splitFeature.js";
+
+// Split routing is disabled in releases (src/core/splitFeature.ts); this
+// manual suite re-enables it in-process to exercise the dormant implementation.
+setSplitRoutingEnabledForTesting(true);
 
 const RPC_URL = process.env.RPC_URL || "https://arb1.arbitrum.io/rpc";
 const CHAIN = CHAIN_IDS.ARBITRUM;

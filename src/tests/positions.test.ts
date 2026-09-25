@@ -31,7 +31,9 @@ import {
 } from "../positions/index.js";
 
 const CUSTOM_WALLET = process.env.POSITIONS_WALLET ?? null;
-const TARGET_WALLET = CUSTOM_WALLET ?? ""; // Arbitrum wallet under investigation
+// Aave V3 Arbitrum Collector (aave-address-book COLLECTOR): public, always
+// active, and holds aTokens, so default-run count assertions are deterministic.
+const TARGET_WALLET = CUSTOM_WALLET ?? "0x053D55f9B5AF8694c503EB288a1B7E552f590710";
 const LOOKBACK_BLOCKS = Number(process.env.POSITIONS_LOOKBACK_BLOCKS ?? 300_000);
 const CHUNK_SIZE = Number(process.env.POSITIONS_CHUNK_SIZE ?? 5_000);
 
