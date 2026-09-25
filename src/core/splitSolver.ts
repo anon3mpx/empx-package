@@ -24,6 +24,7 @@ import {
   validateSplitPortfolio,
   validateSplitRoute,
 } from "./splitSafety.js";
+import { assertSplitRoutingEnabled } from "./splitFeature.js";
 
 export interface SplitLeg {
   shareBps: number;
@@ -251,6 +252,7 @@ function safeRouteCandidates(
   return [...unique.values()].slice(0, limit);
 }
 
+/** Throws `SPLIT_UNAVAILABLE`. @deprecated Split routing is disabled in this SDK release and will be replaced by a new split design. */
 export async function findBestSplitRouting(
   provider: Provider,
   chainConfig: ChainConfig,
@@ -261,6 +263,7 @@ export async function findBestSplitRouting(
   options: SplitSolverOptions = {},
   dependencies: SplitSolverDependencies = {},
 ): Promise<SplitResult> {
+  assertSplitRoutingEnabled("findBestSplitRouting");
   const maxSplits = Math.max(2, Math.min(4, options.maxSplits ?? 3));
   const minSavingsBps = options.minSavingsBps ?? 10;
   const bestEffort = options.selectionPolicy === "best-effort";

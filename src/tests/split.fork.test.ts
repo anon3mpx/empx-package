@@ -15,6 +15,11 @@ import {
   ARBITRUM_SPLIT_SWAP_FAILURE,
   ARBITRUM_SPLIT_SWAP_FAILURE_PATH,
 } from "./fixtures/arbitrumSplitSwapFailure.js";
+import { setSplitRoutingEnabledForTesting } from "../core/splitFeature.js";
+
+// Split routing is disabled in releases (src/core/splitFeature.ts); this
+// manual suite re-enables it in-process to exercise the dormant implementation.
+setSplitRoutingEnabledForTesting(true);
 
 const ERC20_ABI = [
   "function approve(address spender,uint256 amount) returns (bool)",

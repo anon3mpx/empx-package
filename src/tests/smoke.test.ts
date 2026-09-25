@@ -137,10 +137,13 @@ const splitDeployments: Record<number, string> = {
 
 for (const [chainIdRaw, expected] of Object.entries(splitDeployments)) {
   const router = createRouter(Number(chainIdRaw));
-  assert(router.isSplitAvailable(), `multicall configured on ${chainIdRaw}`);
+  // Split routing is disabled SDK-wide (src/core/splitFeature.ts). The
+  // deployment config is kept for a future split design but must not be
+  // advertised as available.
+  assert(!router.isSplitAvailable(), `split routing is disabled on ${chainIdRaw}`);
   assert(
     router.chain.SPLIT_EXECUTION_ENABLED === true,
-    `split execution is enabled on ${chainIdRaw}`,
+    `dormant split execution config is preserved on ${chainIdRaw}`,
   );
   assert(
     router.chain.MULTICALL_ROUTER_ADDRESS === expected,

@@ -165,6 +165,11 @@ test("allocationGrid rounds a non-aligned minimum up to the next grid point", ()
 // shape findBestPath sends.
 
 import { ethers } from "ethers";
+import { setSplitRoutingEnabledForTesting } from "./splitFeature.js";
+
+// Split routing is disabled in releases; these tests cover the dormant
+// implementation so it stays correct until it is re-enabled or replaced.
+setSplitRoutingEnabledForTesting(true);
 
 interface StubResponse {
   amountOut: bigint;

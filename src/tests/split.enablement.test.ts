@@ -7,6 +7,11 @@ import {
 } from "../core/splitRouteEnumerator.js";
 import { getMulticallVersion } from "../core/splitMulticall.js";
 import { ARBITRUM_FORK_FIXTURE } from "./fixtures/arbitrumFork.js";
+import { setSplitRoutingEnabledForTesting } from "../core/splitFeature.js";
+
+// Split routing is disabled in releases (src/core/splitFeature.ts); this
+// manual suite re-enables it in-process to exercise the dormant implementation.
+setSplitRoutingEnabledForTesting(true);
 
 const RPC_URL = process.env.RPC_URL ?? "https://arb1.arbitrum.io/rpc";
 

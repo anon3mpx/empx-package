@@ -210,6 +210,8 @@ export interface FeeBreakdown {
 
 export interface EmpxRouter {
   chain: ChainInfo; provider: Provider; affiliate: AffiliateConfig | undefined;
+  /** Always `false` while split routing is disabled.
+   *  @deprecated Split routing is disabled in this SDK release and will be replaced by a new split design. */
   isSplitAvailable(): boolean;
   findBestPath(amountIn: string | bigint, tokenIn: string, tokenOut: string, maxSteps?: number): Promise<PathResult>;
   getTradeInfo(amountIn: string | bigint, tokenIn: string, tokenOut: string, maxSteps?: number, slippageBps?: number, feeContext?: FeeResolutionContext): Promise<TradeInfo>;
@@ -223,11 +225,20 @@ export interface EmpxRouter {
   getUnwrapCalldata(tradeInfo: Pick<TradeInfo, "amountIn">): CalldataResult;
   getApprovalCalldata(tokenAddress: string, amount?: string | bigint): CalldataResult;
   getApprovalCalldataForAmount(tokenAddress: string, options: ApprovalCalldataOptions): CalldataResult;
+  /** Falls back to a single route for `routing: "auto" | "single"`; throws
+   *  `SPLIT_UNAVAILABLE` for `routing: "split"`.
+   *  @deprecated Split routing is disabled in this SDK release and will be replaced by a new split design. */
   splitSwap(amountIn: string | bigint, tokenIn: string, tokenOut: string, toAddress: string, options?: SplitSwapOptions): Promise<SplitSwapResult>;
+  /** Returns a single-route quote, or throws `SPLIT_UNAVAILABLE` for `routing: "split"`.
+   *  @deprecated Split routing is disabled in this SDK release and will be replaced by a new split design. */
   quoteSplitSwap(amountIn: string | bigint, tokenIn: string, tokenOut: string, toAddress: string, options?: SplitSwapOptions): Promise<SplitQuoteResult>;
+  /** Throws `SPLIT_UNAVAILABLE`. @deprecated Split routing is disabled in this SDK release and will be replaced by a new split design. */
   validateSplitSwap(prepared: SplitSwapResult, sender: string): Promise<SplitValidationResult>;
+  /** Rejects with `SPLIT_UNAVAILABLE`. @deprecated Split routing is disabled in this SDK release and will be replaced by a new split design. */
   checkSplitAllowance(tokenAddress: string, ownerAddress: string, requiredAmount: string | bigint): Promise<AllowanceResult>;
+  /** Throws `SPLIT_UNAVAILABLE`. @deprecated Split routing is disabled in this SDK release and will be replaced by a new split design. */
   getSplitApprovalCalldata(tokenAddress: string, amount?: string | bigint): CalldataResult;
+  /** Throws `SPLIT_UNAVAILABLE`. @deprecated Split routing is disabled in this SDK release and will be replaced by a new split design. */
   getSplitApprovalCalldataForAmount(tokenAddress: string, options: ApprovalCalldataOptions): CalldataResult;
   swap(amountIn: string | bigint, tokenIn: string, tokenOut: string, toAddress: string, maxSteps?: number, slippageBps?: number, feeContext?: FeeResolutionContext): Promise<SwapResult>;
   prepareSwap(amountIn: string | bigint, tokenIn: string, tokenOut: string, toAddress: string, maxSteps?: number, slippageBps?: number, feeContext?: FeeResolutionContext): Promise<SwapResult>;

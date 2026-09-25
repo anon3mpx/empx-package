@@ -37,6 +37,11 @@ import {
   quoteSplitGasCosts,
   SplitEconomicsError,
 } from "./splitEconomics.js";
+import {
+  assertSplitRoutingEnabled,
+  isSplitRoutingEnabled,
+  SPLIT_ROUTING_DISABLED_MESSAGE,
+} from "./splitFeature.js";
 
 export interface PrepareSplitSwapInput {
   amountIn: string | bigint;
@@ -221,6 +226,13 @@ export async function prepareSplitQuote(
     throw new EmpxError(code, message, false, details);
   };
 
+  if (!isSplitRoutingEnabled()) {
+    return fallback(
+      ERROR_CODES.SPLIT_UNAVAILABLE,
+      SPLIT_ROUTING_DISABLED_MESSAGE,
+      { chainId: context.chainConfig.chainId, splitRoutingEnabled: false },
+    );
+  }
   const multicallAddress = context.chainConfig.MULTICALL_ROUTER_ADDRESS;
   if (!multicallAddress) {
     return fallback(
@@ -421,6 +433,15 @@ export async function prepareSplitSwap(
     );
   }
 
+  if (!isSplitRoutingEnabled()) {
+    return fallbackOrThrow(
+      routing,
+      context,
+      ERROR_CODES.SPLIT_UNAVAILABLE,
+      SPLIT_ROUTING_DISABLED_MESSAGE,
+      { chainId: context.chainConfig.chainId, splitRoutingEnabled: false },
+    );
+  }
   const multicallAddress = context.chainConfig.MULTICALL_ROUTER_ADDRESS;
   if (!multicallAddress) {
     return fallbackOrThrow(
@@ -798,6 +819,7 @@ export async function validatePreparedSplitSwap(
   sender: string,
   context: ValidatePreparedSplitContext,
 ): Promise<SplitValidationResult> {
+  assertSplitRoutingEnabled("validateSplitSwap");
   if (prepared.routing !== "split"
     || !prepared.splits?.length
     || !prepared.approvalTarget

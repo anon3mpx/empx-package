@@ -7,6 +7,11 @@ import {
   type SplitSimulationDependencies,
   type SplitSimulationInput,
 } from "./splitSimulation.js";
+import { setSplitRoutingEnabledForTesting } from "./splitFeature.js";
+
+// Split routing is disabled in releases; these tests cover the dormant
+// implementation so it stays correct until it is re-enabled or replaced.
+setSplitRoutingEnabledForTesting(true);
 
 const SENDER = ethers.getAddress(`0x${"aa".repeat(20)}`);
 const TOKEN_IN = ethers.getAddress(`0x${"01".repeat(20)}`);

@@ -5,6 +5,11 @@ import {
   quoteSplitGasCosts,
   SplitEconomicsError,
 } from "./splitEconomics.js";
+import { setSplitRoutingEnabledForTesting } from "./splitFeature.js";
+
+// Split routing is disabled in releases; these tests cover the dormant
+// implementation so it stays correct until it is re-enabled or replaced.
+setSplitRoutingEnabledForTesting(true);
 
 const WETH = "0x0000000000000000000000000000000000000001";
 const USDC = "0x0000000000000000000000000000000000000002";
