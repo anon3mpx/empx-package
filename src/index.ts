@@ -65,12 +65,20 @@ export type {
 
 export {
   createX402Provider,
+  createX402GetUrlFunc,
+  quicknodeX402Endpoint,
   PRESET_X402_ENDPOINTS,
+  QUICKNODE_X402_NETWORKS,
 } from "./wallet/x402Provider.js";
 export type {
   CreateX402ProviderOptions,
+  PaymentRequired,
+  PaymentRequirements,
   PaymentRequirement,
   PaymentPayload,
+  ExactEvmAuthorization,
+  SettlementResponse,
+  X402PaymentInfo,
 } from "./wallet/x402Provider.js";
 
 // ─── Chain registry ───────────────────────────────────────────────────────────
