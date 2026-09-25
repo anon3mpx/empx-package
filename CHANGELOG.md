@@ -33,16 +33,16 @@ All notable changes to this SDK are documented here. Format follows
 - SQD logs are processed as they stream instead of being buffered in memory.
 - `getWalletPositions()` saves discovery state before running position adapters, so an adapter failure no longer discards scan progress.
 - Incomplete discovery results now advance the watermark through their covered prefix when `scannedFromBlock` is passed to `mergeDiscoveryState()`. Calls without it keep the previous complete-only behavior.
-- **x402 (breaking):** `PRESET_X402_ENDPOINTS` now only contains `QUICKNODE` (`https://x402.quicknode.com`, a gateway — use `quicknodeX402Endpoint()` for a chain URL). The `THIRDWEB` (a payment facilitator, not an RPC) and `EMPX_MANAGED` (never deployed) placeholders are removed.
+- **x402:** `PRESET_X402_ENDPOINTS` now only contains `QUICKNODE` (`https://x402.quicknode.com`, a gateway — use `quicknodeX402Endpoint()` for a chain URL). The `THIRDWEB` (a payment facilitator, not an RPC) and `EMPX_MANAGED` (never deployed) placeholders are removed.
 - **x402:** `maxPaymentPerCallRaw` defaults to `10_000n` (0.01 of a 6-decimal stablecoin), down from 1 USDC.
-- **x402 (breaking):** `PaymentRequirement` and `PaymentPayload` now follow the spec's shapes; `PaymentRequirement` is a deprecated alias of `PaymentRequirements`. The `eip2612` scheme and `empxMarkupRaw` (never had an effect) are gone; `empxMarkupRaw` is still accepted and ignored.
+- **x402:** `PaymentRequirement` and `PaymentPayload` now follow the spec's shapes; `PaymentRequirement` is a deprecated alias of `PaymentRequirements`. The `eip2612` scheme and `empxMarkupRaw` (never had an effect) are gone; `empxMarkupRaw` is still accepted and ignored.
 
 ### Fixed
 
 - `RpcTransferDiscoverySource` no longer reports block `fromBlock` as covered when the first range fails.
 - `checkSplitAllowance()` now returns a rejected promise instead of throwing synchronously.
 - The Positions Discovery live suite defaults to the Aave V3 Arbitrum Collector again instead of an empty wallet address.
-- **x402 RPC provider now works against real x402 endpoints.** `createX402Provider` was written against a made-up payment format and could not pay any live server; it now implements the x402 spec (v1 and v2) for the `exact` scheme with EIP-3009, verified against QuickNode's live 402 challenge.
+- **x402 RPC provider now works against real x402 endpoints.** `createX402Provider` was written against a made-up payment format and could not pay any live server; it now implements the x402 spec (v1 and v2) for the `exact` scheme with EIP-3009, verified with real paid calls against QuickNode on Base Sepolia.
   - Reads the challenge from the `PAYMENT-REQUIRED` header (v2) or the response body (v1) and pays with `PAYMENT-SIGNATURE` (v2) or `X-PAYMENT` (v1).
   - Picks the cheapest EIP-3009 option on the signer's `paymentChainIds` (default `[8453]`, Base), skipping credit bundles, Circle Gateway nanopayments, Permit2 and non-EVM options. Uses the token's EIP-712 domain from `extra` instead of assuming `"USD Coin"`.
   - Generates the authorization nonce and validity window client-side, as the spec requires.
