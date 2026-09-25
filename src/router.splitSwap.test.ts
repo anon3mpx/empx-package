@@ -11,6 +11,11 @@ import {
   ARBITRUM_SPLIT_SWAP_FAILURE,
   ARBITRUM_SPLIT_SWAP_FAILURE_PATH,
 } from "./tests/fixtures/arbitrumSplitSwapFailure.js";
+import { setSplitRoutingEnabledForTesting } from "./core/splitFeature.js";
+
+// Split routing is disabled in releases; these tests cover the dormant
+// implementation so it stays correct until it is re-enabled or replaced.
+setSplitRoutingEnabledForTesting(true);
 
 const provider = {} as Provider;
 const integratorId = `0x${"ab".repeat(32)}`;

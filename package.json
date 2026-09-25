@@ -82,6 +82,7 @@
     "test:affiliate": "tsx src/tests/affiliate.test.ts",
     "test:split": "tsx src/tests/split.test.ts",
     "test:split:fork": "tsx src/tests/split.fork.test.ts",
+    "test:split:enablement": "tsx src/tests/split.enablement.test.ts",
     "test:positions": "tsx src/positions/positions.test.ts",
     "test:positions:live": "tsx src/tests/positions.test.ts",
     "test:positions:discovery": "node --import tsx src/positions/discovery/state.test.ts && node --import tsx src/positions/discovery/resolveBalances.test.ts && node --import tsx src/positions/discovery/rpcTransferSource.test.ts && node --import tsx src/positions/discovery/discoverWalletTokensDetailed.test.ts && node --import tsx src/positions/discovery/sqdTransferSource.test.ts && node --import tsx src/positions/discovery/tipCoverage.test.ts && node --import tsx src/positions/liquityDiscovery.test.ts",

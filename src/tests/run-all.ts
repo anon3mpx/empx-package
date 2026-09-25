@@ -17,6 +17,9 @@ interface TestSuite {
 const SUITES: TestSuite[] = [
   // The state-changing fork proof is intentionally opt-in and never part of
   // this runner. Use ARBITRUM_FORK_RPC_URL=... npm run test:split:fork.
+  // Split routing is disabled SDK-wide, so the live split suites
+  // (npm run test:split, test:split:enablement) are manual-only. Unit suites
+  // below keep the dormant implementation covered.
   { name: "Smoke (unit, no RPC)", file: "src/tests/smoke.test.ts", needsRpc: false, slow: false },
   { name: "Package Surface (unit)", file: "src/tests/package-surface.test.ts", needsRpc: false, slow: false },
   { name: "EIP-6963 Wallet Discovery (unit)", file: "src/wallet/eip6963.test.ts", needsRpc: false, slow: false },
@@ -24,9 +27,8 @@ const SUITES: TestSuite[] = [
   { name: "Wallet Execution Planner (unit)", file: "src/wallet/executionPlan.test.ts", needsRpc: false, slow: false },
   { name: "Pathfind & Quotes", file: "src/tests/pathfind.test.ts", needsRpc: true, slow: true },
   { name: "Dual Affiliate", file: "src/tests/affiliate.test.ts", needsRpc: true, slow: true },
-  { name: "Split Routing", file: "src/tests/split.test.ts", needsRpc: true, slow: true },
-  { name: "Split Enablement", file: "src/tests/split.enablement.test.ts", needsRpc: true, slow: true },
   { name: "Positions Discovery", file: "src/tests/positions.test.ts", needsRpc: true, slow: true },
+  { name: "Split Kill Switch (unit)", file: "src/core/splitFeature.test.ts", needsRpc: false, slow: false },
   { name: "Split Solver (unit)", file: "src/core/splitSolver.test.ts", needsRpc: false, slow: false },
   { name: "Split Economics (unit)", file: "src/core/splitEconomics.test.ts", needsRpc: false, slow: false },
   { name: "Split Simulation (unit)", file: "src/core/splitSimulation.test.ts", needsRpc: false, slow: false },
