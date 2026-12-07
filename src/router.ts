@@ -41,7 +41,7 @@ import {
   assertQuoteNotExpired, isValidAddress,
 } from "./core/validators.js";
 
-const SDK_VERSION = "2.7.0";
+const SDK_VERSION = "2.7.1";
 const QUOTE_TTL_MS = 60_000;
 
 // ─── Helpers ───────────────────────────────────────────────────────────────────
