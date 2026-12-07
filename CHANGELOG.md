@@ -5,6 +5,14 @@ All notable changes to this SDK are documented here. Format follows
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- Updated `ROUTER_ADDRESS`, `TRUSTED_TOKENS`, and `ADAPTERS` in `src/chains/all_chains.json` for Optimism (`10`), Base (`8453`), and Arbitrum (`42161`) to match the current upgraded router deployments (`0xf6D94cdeB216669f14E4d7495DbF4c6352f9fE4B`, `0x5c4dAE2A570aD8b87aD85CEb6C6D56D274636dd3`, and `0x6A061aAfd032e6D4662204fb459110D786498E3e`), fixing stale quotes on Optimism and enabling `swapNoSplitWithPermit` on Base.
+
+---
+
 ## [2.7.0] - 2026-09-25
 
 ### Disabled

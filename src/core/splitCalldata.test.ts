@@ -45,7 +45,7 @@ const CHAIN_WITH_MC: ChainConfig = {
   name: "base-with-multicall",
   nativeCurrency: { name: "ETH", symbol: "ETH", decimals: 18 },
   rpcUrl: "stub",
-  ROUTER_ADDRESS:          "0xB12b7C117434B58B7623f994F4D0b4af7BC0Ac37",
+  ROUTER_ADDRESS:          "0x5c4dAE2A570aD8b87aD85CEb6C6D56D274636dd3",
   NATIVE_ADDRESS:          "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
   WRAPPED_NATIVE:          "0x4200000000000000000000000000000000000006",
   USD_STABLE:              "0x" + "aa".repeat(20),

@@ -66,6 +66,18 @@ assert(CHAIN_IDS.BASE === 8453, "CHAIN_IDS.BASE = 8453");
 assert(CHAIN_IDS.PULSECHAIN === 369, "CHAIN_IDS.PULSECHAIN = 369");
 assert(!!CHAINS[42161], "CHAINS has Arbitrum entry");
 assert(!!CHAINS[369], "CHAINS has PulseChain entry");
+assert(
+  getChainConfig(CHAIN_IDS.OPTIMISM).ROUTER_ADDRESS === "0xf6D94cdeB216669f14E4d7495DbF4c6352f9fE4B",
+  "Optimism uses current router deployment",
+);
+assert(
+  getChainConfig(CHAIN_IDS.BASE).ROUTER_ADDRESS === "0x5c4dAE2A570aD8b87aD85CEb6C6D56D274636dd3",
+  "Base uses current router deployment",
+);
+assert(
+  getChainConfig(CHAIN_IDS.ARBITRUM).ROUTER_ADDRESS === "0x6A061aAfd032e6D4662204fb459110D786498E3e",
+  "Arbitrum uses current router deployment",
+);
 
 const baseSplitAdapters = getChainConfig(CHAIN_IDS.BASE).SPLIT_ADAPTERS ?? [];
 assert(
