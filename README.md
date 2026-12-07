@@ -912,4 +912,4 @@ npm run test:all       # Full suite, requires RPC access
 
 ## License
 
-MIT
+MIT © 2026 [EMPX](https://empx.io). See [LICENSE](LICENSE).
