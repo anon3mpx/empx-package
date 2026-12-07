@@ -43,7 +43,7 @@ const cjsCapability = execSync("node -e \"const sdk=require('./dist/cjs'); const
 assert.equal(cjsCapability, "true");
 
 const cjsVersion = execSync("node -e \"const sdk=require('./dist/cjs'); const r=sdk.createRouter(42161); r.prepareSwap('1',r.chain.NATIVE_ADDRESS,r.chain.WRAPPED_NATIVE,'0x0000000000000000000000000000000000000001').then(x=>console.log(x.tradeInfo.sdkVersion))\"").toString().trim();
-assert.equal(cjsVersion, "2.7.0");
+assert.equal(cjsVersion, "2.7.1");
 
 const cjsWallet = execSync("node -e \"const wallet=require('./dist/cjs/wallet.js'); console.log(typeof wallet.createBurnerWallet)\"").toString().trim();
 assert.equal(cjsWallet, "function");
@@ -73,7 +73,7 @@ const esmCapability = execSync("node --input-type=module -e \"const sdk=await im
 assert.equal(esmCapability, "true");
 
 const esmVersion = execSync("node --input-type=module -e \"const sdk=await import('./dist/esm/index.js'); const r=sdk.createRouter(42161); const x=await r.prepareSwap('1',r.chain.NATIVE_ADDRESS,r.chain.WRAPPED_NATIVE,'0x0000000000000000000000000000000000000001'); console.log(x.tradeInfo.sdkVersion)\"").toString().trim();
-assert.equal(esmVersion, "2.7.0");
+assert.equal(esmVersion, "2.7.1");
 
 const esmWallet = execSync("node --input-type=module -e \"const wallet=await import('./dist/esm/wallet.js'); console.log(typeof wallet.createBurnerWallet)\"").toString().trim();
 assert.equal(esmWallet, "function");

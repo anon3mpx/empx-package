@@ -442,7 +442,7 @@ Recommended agent response shape:
     "fee": "28",
     "quoteId": "a3f2c1d4-...",
     "validUntil": 1712345678000,
-    "sdkVersion": "2.7.0"
+    "sdkVersion": "2.7.1"
   },
   "calldata": {
     "to": "0x...",
@@ -912,4 +912,4 @@ npm run test:all       # Full suite, requires RPC access
 
 ## License
 
-MIT
+MIT © 2026 [EMPX](https://empx.io). See [LICENSE](LICENSE).
