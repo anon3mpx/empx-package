@@ -1,10 +1,21 @@
 import assert from "node:assert/strict";
-import { execSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+
+const packageManifest = JSON.parse(readFileSync("package.json", "utf8")) as {
+  version: string;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+};
 
 const requiredFiles = [
   "dist/cjs/index.js",
+  "dist/cjs/index.d.ts",
   "dist/cjs/wallet.js",
+  "dist/cjs/wallet/eip6963.js",
+  "dist/cjs/wallet/eip5792.js",
   "dist/cjs/wallet/executionPlan.js",
   "dist/cjs/agent/schemas.js",
   "dist/cjs/adapters/viem.js",
@@ -14,7 +25,10 @@ const requiredFiles = [
   "dist/cjs/chains/all_chains.json",
   "dist/cjs/core/abi_data.json",
   "dist/esm/index.js",
+  "dist/esm/index.d.ts",
   "dist/esm/wallet.js",
+  "dist/esm/wallet/eip6963.js",
+  "dist/esm/wallet/eip5792.js",
   "dist/esm/wallet/executionPlan.js",
   "dist/esm/agent/schemas.js",
   "dist/esm/adapters/viem.js",
@@ -30,82 +44,102 @@ for (const file of requiredFiles) {
   assert.equal(existsSync(file), true, `missing built package file: ${file}`);
 }
 
-const cjsRoot = execSync("node -e \"const sdk=require('./dist/cjs'); console.log(typeof sdk.createRouter)\"").toString().trim();
-assert.equal(cjsRoot, "function");
+// Verify zero broken .map files leak into published dist/
+function walkFiles(dir: string, out: string[] = []): string[] {
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    if (statSync(full).isDirectory()) walkFiles(full, out);
+    else out.push(full);
+  }
+  return out;
+}
+const mapFiles = walkFiles("dist").filter((f) => f.endsWith(".map"));
+assert.deepEqual(mapFiles, [], `broken .map files should not ship in dist/: ${mapFiles.join(", ")}`);
 
-const cjsSplit = execSync("node -e \"const sdk=require('./dist/cjs'); const r=sdk.createRouter(8453); console.log(typeof r.splitSwap)\"").toString().trim();
-assert.equal(cjsSplit, "function");
+// Verify all 10 CJS entrypoints in ONE child process (instead of 10 sequential spawns).
+const cjsCheck = `
+const assert = require("node:assert/strict");
+(async () => {
+  const sdk = require("./dist/cjs/index.js");
+  assert.equal(typeof sdk.createRouter, "function");
+  const base = sdk.createRouter(8453);
+  assert.equal(typeof base.splitSwap, "function");
+  assert.equal(typeof base.quoteSplitSwap, "function");
+  assert.equal(typeof base.validateSplitSwap, "function");
+  assert.equal(typeof sdk.quoteSplitGasCosts, "function");
+  assert.equal(typeof sdk.validateSplitExecution, "function");
+  assert.equal(base.isSplitAvailable(), false);
 
-const cjsSplitV23 = execSync("node -e \"const sdk=require('./dist/cjs'); const r=sdk.createRouter(8453); console.log([typeof r.quoteSplitSwap,typeof r.validateSplitSwap,typeof sdk.quoteSplitGasCosts,typeof sdk.validateSplitExecution].join(','))\"").toString().trim();
-assert.equal(cjsSplitV23, "function,function,function,function");
+  const arb = sdk.createRouter(42161);
+  assert.equal(arb.chain.SPLIT_EXECUTION_ENABLED, true);
+  const prepared = await arb.prepareSwap("1", arb.chain.NATIVE_ADDRESS, arb.chain.WRAPPED_NATIVE, "0x0000000000000000000000000000000000000001");
+  assert.equal(prepared.tradeInfo.sdkVersion, ${JSON.stringify(packageManifest.version)});
 
-const cjsCapability = execSync("node -e \"const sdk=require('./dist/cjs'); const r=sdk.createRouter(42161); console.log(String(r.chain.SPLIT_EXECUTION_ENABLED))\"").toString().trim();
-assert.equal(cjsCapability, "true");
+  assert.equal(typeof require("./dist/cjs/wallet.js").createBurnerWallet, "function");
+  assert.equal(typeof require("./dist/cjs/wallet/eip6963.js").discoverInjectedProviders, "function");
+  assert.equal(typeof require("./dist/cjs/wallet/eip5792.js").parseWalletCapabilities, "function");
+  assert.equal(typeof require("./dist/cjs/wallet/executionPlan.js").prepareWalletSwap, "function");
+  assert.equal(typeof require("./dist/cjs/agent/schemas.js").getOpenAITools, "function");
+  assert.equal(typeof require("./dist/cjs/adapters/viem.js").toViemTransaction, "function");
+  assert.equal(typeof require("./dist/cjs/adapters/wagmi.js").toWagmiTransaction, "function");
+  assert.equal(typeof require("./dist/cjs/positions/index.js").discoverPositions, "function");
 
-const cjsVersion = execSync("node -e \"const sdk=require('./dist/cjs'); const r=sdk.createRouter(42161); r.prepareSwap('1',r.chain.NATIVE_ADDRESS,r.chain.WRAPPED_NATIVE,'0x0000000000000000000000000000000000000001').then(x=>console.log(x.tradeInfo.sdkVersion))\"").toString().trim();
-assert.equal(cjsVersion, "2.7.1");
+  const sqd = require("./dist/cjs/positions/sqd.js");
+  assert.equal(typeof sqd.SqdTransferDiscoverySource, "function");
+  assert.equal(typeof sqd.getSqdDataset, "function");
+  assert.equal(typeof sqd.getWalletPositions, "function");
+  assert.equal(typeof sqd.getWalletPositionsAcrossChains, "function");
+})().catch((e) => { console.error(e); process.exit(1); });
+`;
 
-const cjsWallet = execSync("node -e \"const wallet=require('./dist/cjs/wallet.js'); console.log(typeof wallet.createBurnerWallet)\"").toString().trim();
-assert.equal(cjsWallet, "function");
+// Verify all 10 ESM entrypoints in ONE child process.
+const esmCheck = `
+import assert from "node:assert/strict";
+const sdk = await import("./dist/esm/index.js");
+assert.equal(typeof sdk.createRouter, "function");
+const base = sdk.createRouter(8453);
+assert.equal(typeof base.splitSwap, "function");
+assert.equal(typeof base.quoteSplitSwap, "function");
+assert.equal(typeof base.validateSplitSwap, "function");
+assert.equal(typeof sdk.quoteSplitGasCosts, "function");
+assert.equal(typeof sdk.validateSplitExecution, "function");
+assert.equal(base.isSplitAvailable(), false);
 
-const cjsPlanner = execSync("node -e \"const planner=require('./dist/cjs/wallet/executionPlan.js'); console.log(typeof planner.prepareWalletSwap)\"").toString().trim();
-assert.equal(cjsPlanner, "function");
+const arb = sdk.createRouter(42161);
+assert.equal(arb.chain.SPLIT_EXECUTION_ENABLED, true);
+const prepared = await arb.prepareSwap("1", arb.chain.NATIVE_ADDRESS, arb.chain.WRAPPED_NATIVE, "0x0000000000000000000000000000000000000001");
+assert.equal(prepared.tradeInfo.sdkVersion, ${JSON.stringify(packageManifest.version)});
 
-const cjsWagmi = execSync("node -e \"const wagmi=require('./dist/cjs/adapters/wagmi.js'); console.log(typeof wagmi.toWagmiTransaction)\"").toString().trim();
-assert.equal(cjsWagmi, "function");
+assert.equal(typeof (await import("./dist/esm/wallet.js")).createBurnerWallet, "function");
+assert.equal(typeof (await import("./dist/esm/wallet/eip6963.js")).discoverInjectedProviders, "function");
+assert.equal(typeof (await import("./dist/esm/wallet/eip5792.js")).parseWalletCapabilities, "function");
+assert.equal(typeof (await import("./dist/esm/wallet/executionPlan.js")).prepareWalletSwap, "function");
+assert.equal(typeof (await import("./dist/esm/agent/schemas.js")).getOpenAITools, "function");
+assert.equal(typeof (await import("./dist/esm/adapters/viem.js")).toViemTransaction, "function");
+assert.equal(typeof (await import("./dist/esm/adapters/wagmi.js")).toWagmiTransaction, "function");
+assert.equal(typeof (await import("./dist/esm/positions/index.js")).discoverPositions, "function");
 
-const cjsPositions = execSync("node -e \"const positions=require('./dist/cjs/positions/index.js'); console.log(typeof positions.discoverPositions)\"").toString().trim();
-assert.equal(cjsPositions, "function");
+const sqd = await import("./dist/esm/positions/sqd.js");
+assert.equal(typeof sqd.SqdTransferDiscoverySource, "function");
+assert.equal(typeof sqd.getSqdDataset, "function");
+assert.equal(typeof sqd.getWalletPositions, "function");
+assert.equal(typeof sqd.getWalletPositionsAcrossChains, "function");
+`;
 
-const cjsSqd = execSync("node -e \"const sqd=require('./dist/cjs/positions/sqd.js'); console.log([typeof sqd.SqdTransferDiscoverySource,typeof sqd.getSqdDataset,typeof sqd.getWalletPositions,typeof sqd.getWalletPositionsAcrossChains].join(','))\"").toString().trim();
-assert.equal(cjsSqd, "function,function,function,function");
+execFileSync(process.execPath, ["-e", cjsCheck], { stdio: "inherit" });
+execFileSync(process.execPath, ["--input-type=module", "-e", esmCheck], { stdio: "inherit" });
 
-const esmRoot = execSync("node --input-type=module -e \"const sdk=await import('./dist/esm/index.js'); console.log(typeof sdk.createRouter)\"").toString().trim();
-assert.equal(esmRoot, "function");
-
-const esmSplit = execSync("node --input-type=module -e \"const sdk=await import('./dist/esm/index.js'); const r=sdk.createRouter(8453); console.log(typeof r.splitSwap)\"").toString().trim();
-assert.equal(esmSplit, "function");
-
-const esmSplitV23 = execSync("node --input-type=module -e \"const sdk=await import('./dist/esm/index.js'); const r=sdk.createRouter(8453); console.log([typeof r.quoteSplitSwap,typeof r.validateSplitSwap,typeof sdk.quoteSplitGasCosts,typeof sdk.validateSplitExecution].join(','))\"").toString().trim();
-assert.equal(esmSplitV23, "function,function,function,function");
-
-const esmCapability = execSync("node --input-type=module -e \"const sdk=await import('./dist/esm/index.js'); const r=sdk.createRouter(42161); console.log(String(r.chain.SPLIT_EXECUTION_ENABLED))\"").toString().trim();
-assert.equal(esmCapability, "true");
-
-const esmVersion = execSync("node --input-type=module -e \"const sdk=await import('./dist/esm/index.js'); const r=sdk.createRouter(42161); const x=await r.prepareSwap('1',r.chain.NATIVE_ADDRESS,r.chain.WRAPPED_NATIVE,'0x0000000000000000000000000000000000000001'); console.log(x.tradeInfo.sdkVersion)\"").toString().trim();
-assert.equal(esmVersion, "2.7.1");
-
-const esmWallet = execSync("node --input-type=module -e \"const wallet=await import('./dist/esm/wallet.js'); console.log(typeof wallet.createBurnerWallet)\"").toString().trim();
-assert.equal(esmWallet, "function");
-
-const esmPlanner = execSync("node --input-type=module -e \"const planner=await import('./dist/esm/wallet/executionPlan.js'); console.log(typeof planner.prepareWalletSwap)\"").toString().trim();
-assert.equal(esmPlanner, "function");
-
-const esmWagmi = execSync("node --input-type=module -e \"const wagmi=await import('./dist/esm/adapters/wagmi.js'); console.log(typeof wagmi.toWagmiTransaction)\"").toString().trim();
-assert.equal(esmWagmi, "function");
-
-const esmPositions = execSync("node --input-type=module -e \"const positions=await import('./dist/esm/positions/index.js'); console.log(typeof positions.discoverPositions)\"").toString().trim();
-assert.equal(esmPositions, "function");
-
-const esmSqd = execSync("node --input-type=module -e \"const sqd=await import('./dist/esm/positions/sqd.js'); console.log([typeof sqd.SqdTransferDiscoverySource,typeof sqd.getSqdDataset,typeof sqd.getWalletPositions,typeof sqd.getWalletPositionsAcrossChains].join(','))\"").toString().trim();
-assert.equal(esmSqd, "function,function,function,function");
-
-assert.doesNotMatch(
-  readFileSync("dist/cjs/positions/index.js", "utf8"),
-  /@subsquid\/evm-stream/,
-);
-assert.doesNotMatch(
-  readFileSync("dist/esm/positions/index.js", "utf8"),
-  /@subsquid\/evm-stream/,
-);
-
-const packageManifest = JSON.parse(readFileSync("package.json", "utf8")) as {
-  dependencies?: Record<string, string>;
-  devDependencies?: Record<string, string>;
-  peerDependencies?: Record<string, string>;
-};
-assert.equal(packageManifest.dependencies?.["@subsquid/evm-stream"], "^0.1.3");
+// Confirm @subsquid/evm-stream is completely eliminated from dist/ and manifest.
+for (const file of [
+  "dist/cjs/positions/index.js",
+  "dist/esm/positions/index.js",
+  "dist/cjs/positions/discovery/sqdTransferSource.js",
+  "dist/esm/positions/discovery/sqdTransferSource.js",
+]) {
+  assert.doesNotMatch(readFileSync(file, "utf8"), /@subsquid\/evm-stream/);
+}
+assert.equal(packageManifest.dependencies?.["@subsquid/evm-stream"], undefined);
 assert.equal(packageManifest.devDependencies?.["@subsquid/evm-stream"], undefined);
 assert.equal(packageManifest.peerDependencies?.["@subsquid/evm-stream"], undefined);
 
-console.log("package-build: CJS and ESM outputs load");
+console.log("package-build: all 10 CJS and ESM entrypoints verified");

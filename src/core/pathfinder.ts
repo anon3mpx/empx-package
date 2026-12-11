@@ -1,11 +1,14 @@
 // ─── Pathfinder ───────────────────────────────────────────────────────────────
-// Queries the on-chain router for optimal swap paths.
-// Chain-agnostic: uses chainConfig.routerAbi for the correct ABI.
+// Queries the on-chain router for optimal swap paths using a single cached
+// minimal Interface instead of instantiating an ethers Contract per call.
 
-import { ethers } from "ethers";
-import type { Provider } from "ethers";
+import { Interface, type Provider } from "ethers";
 import type { ChainConfig, PathResult } from "../types.js";
 import { EmpxError } from "./errors.js";
+
+const FIND_BEST_PATH_IFACE = new Interface([
+  "function findBestPath(uint256 _amountIn, address _tokenIn, address _tokenOut, uint256 _maxSteps) view returns (tuple(uint256[] amounts, address[] adapters, address[] path, uint256 gasEstimate))",
+]);
 
 function resolveToken(address: string, chainConfig: ChainConfig): string {
   return address.toLowerCase() === chainConfig.NATIVE_ADDRESS.toLowerCase()
@@ -37,29 +40,26 @@ export async function findBestPath(
   const resolvedIn = resolveToken(tokenIn, chainConfig);
   const resolvedOut = resolveToken(tokenOut, chainConfig);
   const amount = BigInt(amountIn);
-
-  const router = new ethers.Contract(
-    chainConfig.ROUTER_ADDRESS,
-    chainConfig.routerAbi as ethers.InterfaceAbi,
-    provider
-  );
+  const data = FIND_BEST_PATH_IFACE.encodeFunctionData("findBestPath", [
+    amount,
+    resolvedIn,
+    resolvedOut,
+    maxSteps,
+  ]);
 
   try {
-    const result = blockTag === undefined
-      ? await router["findBestPath"](amount, resolvedIn, resolvedOut, maxSteps)
-      : await router["findBestPath"].staticCall(
-          amount,
-          resolvedIn,
-          resolvedOut,
-          maxSteps,
-          { blockTag },
-        );
+    const raw = await provider.call({
+      to: chainConfig.ROUTER_ADDRESS,
+      data,
+      ...(blockTag !== undefined ? { blockTag } : {}),
+    });
+    const [result] = FIND_BEST_PATH_IFACE.decodeFunctionResult("findBestPath", raw);
 
     return {
       amounts: (result.amounts as bigint[]).map((a) => a.toString()),
       path: [...(result.path as string[])],
       adapters: [...(result.adapters as string[])],
-      gasEstimate: result.gasEstimate.toString() as string,
+      gasEstimate: (result.gasEstimate as bigint).toString(),
     };
   } catch (err: unknown) {
     // Transport errors with their own code (e.g. X402_PAYMENT_FAILED) must

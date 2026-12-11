@@ -1,5 +1,5 @@
 // ─── Calldata Builders ────────────────────────────────────────────────────────
-import { ethers, isAddress } from "ethers";
+import { Interface, MaxUint256, isAddress, type InterfaceAbi } from "ethers";
 import type {
   ApprovalCalldataOptions,
   ChainConfig,
@@ -8,6 +8,32 @@ import type {
   PermitSignature,
 } from "../types.js";
 import { ERC20_ABI, PLS_INTEGRATOR_ROUTER_ABI, ETH_INTEGRATOR_ROUTER_ABI } from "./abi.js";
+
+const interfaceCache = new WeakMap<object[], Interface>();
+const functionNameCache = new WeakMap<object[], Set<string>>();
+
+function getInterface(abi: object[]): Interface {
+  let iface = interfaceCache.get(abi);
+  if (!iface) {
+    iface = new Interface(abi as InterfaceAbi);
+    interfaceCache.set(abi, iface);
+  }
+  return iface;
+}
+
+function getFunctionNames(abi: object[]): Set<string> {
+  let names = functionNameCache.get(abi);
+  if (!names) {
+    names = new Set<string>();
+    for (const entry of abi as Array<{ type?: string; name?: string }>) {
+      if (entry?.type === "function" && typeof entry.name === "string") {
+        names.add(entry.name);
+      }
+    }
+    functionNameCache.set(abi, names);
+  }
+  return names;
+}
 
 function validateAddress(address: string, name: string): void {
   if (!isAddress(address)) {
@@ -39,11 +65,13 @@ function resolveIntegratorRouterAbi(chainConfig: ChainConfig): object[] {
 }
 
 function encodeCalldata(
-  abi: object[], address: string, funcName: string,
-  args: unknown[], value = "0"
+  abi: object[],
+  address: string,
+  funcName: string,
+  args: unknown[],
+  value: string | bigint = "0",
 ): CalldataResult {
-  const iface = new ethers.Interface(abi as ethers.InterfaceAbi);
-  const data = iface.encodeFunctionData(funcName, args);
+  const data = getInterface(abi).encodeFunctionData(funcName, args);
   return { to: address, data, value: value.toString() };
 }
 
@@ -54,7 +82,7 @@ function buildTradeStruct(trade: TradeInfo): [bigint, bigint, string[], string[]
 // ─── Standard calldata (no integrator) ─────────────────────────────────────────
 
 export function getSwapCalldata(
-  tradeInfo: TradeInfo, toAddress: string, chainConfig: ChainConfig, feeBps: string
+  tradeInfo: TradeInfo, toAddress: string, chainConfig: ChainConfig, feeBps: string,
 ): CalldataResult {
   validateTradeInfo(tradeInfo);
   validateAddress(toAddress, "toAddress");
@@ -62,12 +90,12 @@ export function getSwapCalldata(
 
   return encodeCalldata(
     chainConfig.routerAbi, chainConfig.ROUTER_ADDRESS, "swapNoSplit",
-    [buildTradeStruct(tradeInfo), toAddress, BigInt(feeBps)]
+    [buildTradeStruct(tradeInfo), toAddress, BigInt(feeBps)],
   );
 }
 
 export function getSwapFromNativeCalldata(
-  tradeInfo: TradeInfo, toAddress: string, chainConfig: ChainConfig, feeBps: string
+  tradeInfo: TradeInfo, toAddress: string, chainConfig: ChainConfig, feeBps: string,
 ): CalldataResult {
   validateTradeInfo(tradeInfo);
   validateAddress(toAddress, "toAddress");
@@ -77,12 +105,12 @@ export function getSwapFromNativeCalldata(
     chainConfig.routerAbi, chainConfig.ROUTER_ADDRESS,
     chainConfig.nativeSwapFns.fromNative,
     [buildTradeStruct(tradeInfo), toAddress, BigInt(feeBps)],
-    tradeInfo.amountIn
+    tradeInfo.amountIn,
   );
 }
 
 export function getSwapToNativeCalldata(
-  tradeInfo: TradeInfo, toAddress: string, chainConfig: ChainConfig, feeBps: string
+  tradeInfo: TradeInfo, toAddress: string, chainConfig: ChainConfig, feeBps: string,
 ): CalldataResult {
   validateTradeInfo(tradeInfo);
   validateAddress(toAddress, "toAddress");
@@ -91,17 +119,13 @@ export function getSwapToNativeCalldata(
   return encodeCalldata(
     chainConfig.routerAbi, chainConfig.ROUTER_ADDRESS,
     chainConfig.nativeSwapFns.toNative,
-    [buildTradeStruct(tradeInfo), toAddress, BigInt(feeBps)]
+    [buildTradeStruct(tradeInfo), toAddress, BigInt(feeBps)],
   );
 }
 
 function resolveToNativePermitFunction(chainConfig: ChainConfig): string {
   const preferred = `${chainConfig.nativeSwapFns.toNative}WithPermit`;
-  const names = new Set(
-    chainConfig.routerAbi
-      .filter((entry: any) => entry?.type === "function")
-      .map((entry: any) => entry.name)
-  );
+  const names = getFunctionNames(chainConfig.routerAbi);
   if (names.has(preferred)) return preferred;
   if (names.has("swapNoSplitToETHWithPermit")) return "swapNoSplitToETHWithPermit";
   throw new Error(`chainConfig for ${chainConfig.name} is missing swap-to-native permit function`);
@@ -112,7 +136,7 @@ export function getSwapWithPermitCalldata(
   toAddress: string,
   chainConfig: ChainConfig,
   feeBps: string,
-  permit: PermitSignature
+  permit: PermitSignature,
 ): CalldataResult {
   validateTradeInfo(tradeInfo);
   validateAddress(toAddress, "toAddress");
@@ -128,7 +152,7 @@ export function getSwapWithPermitCalldata(
       permit.v,
       permit.r,
       permit.s,
-    ]
+    ],
   );
 }
 
@@ -137,7 +161,7 @@ export function getSwapToNativeWithPermitCalldata(
   toAddress: string,
   chainConfig: ChainConfig,
   feeBps: string,
-  permit: PermitSignature
+  permit: PermitSignature,
 ): CalldataResult {
   validateTradeInfo(tradeInfo);
   validateAddress(toAddress, "toAddress");
@@ -153,7 +177,7 @@ export function getSwapToNativeWithPermitCalldata(
       permit.v,
       permit.r,
       permit.s,
-    ]
+    ],
   );
 }
 
@@ -161,7 +185,7 @@ export function getSwapToNativeWithPermitCalldata(
 
 export function getAffiliateSwapCalldata(
   tradeInfo: TradeInfo, toAddress: string,
-  integratorId: string, chainConfig: ChainConfig, feeBps: string
+  integratorId: string, chainConfig: ChainConfig, feeBps: string,
 ): CalldataResult {
   validateTradeInfo(tradeInfo);
   validateAddress(toAddress, "toAddress");
@@ -169,13 +193,13 @@ export function getAffiliateSwapCalldata(
   return encodeCalldata(
     resolveIntegratorRouterAbi(chainConfig), chainConfig.ROUTER_ADDRESS,
     "swapNoSplit",
-    [buildTradeStruct(tradeInfo), toAddress, BigInt(feeBps), integratorId]
+    [buildTradeStruct(tradeInfo), toAddress, BigInt(feeBps), integratorId],
   );
 }
 
 export function getAffiliateSwapFromNativeCalldata(
   tradeInfo: TradeInfo, toAddress: string,
-  integratorId: string, chainConfig: ChainConfig, feeBps: string
+  integratorId: string, chainConfig: ChainConfig, feeBps: string,
 ): CalldataResult {
   validateTradeInfo(tradeInfo);
   validateAddress(toAddress, "toAddress");
@@ -184,13 +208,13 @@ export function getAffiliateSwapFromNativeCalldata(
     resolveIntegratorRouterAbi(chainConfig), chainConfig.ROUTER_ADDRESS,
     chainConfig.nativeSwapFns.fromNative,
     [buildTradeStruct(tradeInfo), toAddress, BigInt(feeBps), integratorId],
-    tradeInfo.amountIn
+    tradeInfo.amountIn,
   );
 }
 
 export function getAffiliateSwapToNativeCalldata(
   tradeInfo: TradeInfo, toAddress: string,
-  integratorId: string, chainConfig: ChainConfig, feeBps: string
+  integratorId: string, chainConfig: ChainConfig, feeBps: string,
 ): CalldataResult {
   validateTradeInfo(tradeInfo);
   validateAddress(toAddress, "toAddress");
@@ -198,14 +222,14 @@ export function getAffiliateSwapToNativeCalldata(
   return encodeCalldata(
     resolveIntegratorRouterAbi(chainConfig), chainConfig.ROUTER_ADDRESS,
     chainConfig.nativeSwapFns.toNative,
-    [buildTradeStruct(tradeInfo), toAddress, BigInt(feeBps), integratorId]
+    [buildTradeStruct(tradeInfo), toAddress, BigInt(feeBps), integratorId],
   );
 }
 
 // ─── Wrap / Unwrap ────────────────────────────────────────────────────────────
 
 export function getWrapCalldata(
-  tradeInfo: Pick<TradeInfo, "amountIn">, wrappedAddr: string
+  tradeInfo: Pick<TradeInfo, "amountIn">, wrappedAddr: string,
 ): CalldataResult {
   validateAddress(wrappedAddr, "wrappedAddr");
   if (tradeInfo?.amountIn == null) throw new Error("tradeInfo.amountIn is required");
@@ -213,7 +237,7 @@ export function getWrapCalldata(
 }
 
 export function getUnwrapCalldata(
-  tradeInfo: Pick<TradeInfo, "amountIn">, wrappedAddr: string
+  tradeInfo: Pick<TradeInfo, "amountIn">, wrappedAddr: string,
 ): CalldataResult {
   validateAddress(wrappedAddr, "wrappedAddr");
   if (tradeInfo?.amountIn == null) throw new Error("tradeInfo.amountIn is required");
@@ -223,18 +247,19 @@ export function getUnwrapCalldata(
 // ─── ERC-20 Approval ─────────────────────────────────────────────────────────
 
 export function getApprovalCalldata(
-  tokenAddress: string, spenderAddress: string, amount?: string | bigint
+  tokenAddress: string, spenderAddress: string, amount?: string | bigint,
 ): CalldataResult {
-  validateAddress(tokenAddress, "tokenAddress");
-  validateAddress(spenderAddress, "spenderAddress");
-  const approvalAmount = amount != null ? BigInt(amount) : ethers.MaxUint256;
-  return encodeCalldata(ERC20_ABI, tokenAddress, "approve", [spenderAddress, approvalAmount]);
+  return getApprovalCalldataForAmount(
+    tokenAddress,
+    spenderAddress,
+    amount != null ? { mode: "exact", amount } : { mode: "unlimited" },
+  );
 }
 
 export function getApprovalCalldataForAmount(
   tokenAddress: string,
   spenderAddress: string,
-  options: ApprovalCalldataOptions
+  options: ApprovalCalldataOptions,
 ): CalldataResult {
   validateAddress(tokenAddress, "tokenAddress");
   validateAddress(spenderAddress, "spenderAddress");
@@ -242,6 +267,6 @@ export function getApprovalCalldataForAmount(
   if (mode === "exact" && options.amount == null) {
     throw new Error("Exact approval requires an amount");
   }
-  const approvalAmount = mode === "unlimited" ? ethers.MaxUint256 : BigInt(options.amount!);
+  const approvalAmount = mode === "unlimited" ? MaxUint256 : BigInt(options.amount!);
   return encodeCalldata(ERC20_ABI, tokenAddress, "approve", [spenderAddress, approvalAmount]);
 }

@@ -149,7 +149,7 @@ const splitDeployments: Record<number, string> = {
 
 for (const [chainIdRaw, expected] of Object.entries(splitDeployments)) {
   const router = createRouter(Number(chainIdRaw));
-  // Split routing is disabled SDK-wide (src/core/splitFeature.ts). The
+  // Split routing is disabled SDK-wide (src/core/splitStubs.ts). The
   // deployment config is kept for a future split design but must not be
   // advertised as available.
   assert(!router.isSplitAvailable(), `split routing is disabled on ${chainIdRaw}`);

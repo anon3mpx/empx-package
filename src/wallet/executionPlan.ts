@@ -8,7 +8,6 @@ import type {
   SwapResult,
   TradeInfo,
 } from "../types.js";
-import { signPermit } from "../core/permit.js";
 import {
   calldataToWalletCall,
   canSendWalletCalls,
@@ -68,6 +67,25 @@ function isErc20Input(swapType: SwapResult["swapType"]): boolean {
   return swapType === "ERC20ToERC20" || swapType === "ERC20ToNative";
 }
 
+function isLikelyErc20Input(options: PrepareWalletSwapOptions): boolean {
+  const tokenInLower = options.tokenIn.toLowerCase();
+  const tokenOutLower = options.tokenOut.toLowerCase();
+  const nativeLower = options.router.chain.NATIVE_ADDRESS.toLowerCase();
+  const wrappedLower = options.router.chain.WRAPPED_NATIVE.toLowerCase();
+  if (tokenInLower === nativeLower) return false;
+  if (tokenInLower === wrappedLower && tokenOutLower === nativeLower) return false;
+  return true;
+}
+
+function isUserRejection(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const rec = err as Record<string, unknown>;
+  if (rec.code === 4001 || rec.code === "ACTION_REJECTED") return true;
+  const info = rec.info as Record<string, unknown> | undefined;
+  const infoErr = info?.error as Record<string, unknown> | undefined;
+  return infoErr?.code === 4001;
+}
+
 function defaultPermitDeadline(secondsFromNow = 1_800): bigint {
   return BigInt(Math.floor(Date.now() / 1000) + secondsFromNow);
 }
@@ -82,8 +100,13 @@ async function tryBuildPermitPlan(
     warnings.push("Permit was preferred but no permit signer/options were provided.");
     return null;
   }
+  if (options.router.integratorId) {
+    warnings.push("Permit calldata is not available for integrator-router swaps; falling back to approval flow.");
+    return null;
+  }
 
   try {
+    const { signPermit } = await import("../core/permit.js");
     const deadline = options.permit.deadline
       ?? defaultPermitDeadline(options.permit.deadlineSecondsFromNow);
     const permit = await signPermit({
@@ -105,6 +128,7 @@ async function tryBuildPermitPlan(
       : options.router.getSwapWithPermitCalldata(prepared.tradeInfo, options.recipient, permit);
     return { permit, swap };
   } catch (err) {
+    if (isUserRejection(err)) throw err;
     const message = err instanceof Error ? err.message : String(err);
     warnings.push(`Permit flow unavailable; falling back to approval flow: ${message}`);
     return null;
@@ -115,7 +139,10 @@ export async function prepareWalletSwap(
   options: PrepareWalletSwapOptions,
 ): Promise<WalletSwapExecutionPlan> {
   const warnings: string[] = [];
-  const prepared = await options.router.prepareSwap(
+  const expectErc20 = isLikelyErc20Input(options);
+  const chainIdHex = toChainIdHex(options.router.chain.chainId);
+
+  const swapPromise = options.router.prepareSwap(
     options.amountIn,
     options.tokenIn,
     options.tokenOut,
@@ -124,6 +151,21 @@ export async function prepareWalletSwap(
     options.slippageBps,
     options.feeContext,
   );
+
+  // Run independent pre-flight reads concurrently with route discovery (3 RTTs -> 1 RTT).
+  const allowancePromise = expectErc20
+    ? options.router.checkAllowance(options.tokenIn, options.account, options.amountIn)
+    : Promise.resolve(null);
+
+  const batchCapPromise = expectErc20 && options.preferBatch && options.eip1193Provider
+    ? canSendWalletCalls(options.eip1193Provider, options.account, chainIdHex)
+    : Promise.resolve(null);
+
+  const [prepared, prefetchedAllowance, prefetchedCanBatch] = await Promise.all([
+    swapPromise,
+    allowancePromise,
+    batchCapPromise,
+  ]);
 
   if (!isErc20Input(prepared.swapType)) {
     return {
@@ -135,11 +177,9 @@ export async function prepareWalletSwap(
     };
   }
 
-  const allowance = await options.router.checkAllowance(
-    options.tokenIn,
-    options.account,
-    options.amountIn,
-  );
+  const allowance = prefetchedAllowance
+    ?? await options.router.checkAllowance(options.tokenIn, options.account, options.amountIn);
+
   if (allowance.approved) {
     return {
       strategy: "swap-only",
@@ -168,8 +208,8 @@ export async function prepareWalletSwap(
   });
 
   if (options.preferBatch && options.eip1193Provider) {
-    const chainIdHex = toChainIdHex(options.router.chain.chainId);
-    const canBatch = await canSendWalletCalls(options.eip1193Provider, options.account, chainIdHex);
+    const canBatch = prefetchedCanBatch
+      ?? await canSendWalletCalls(options.eip1193Provider, options.account, chainIdHex);
     if (canBatch) {
       return {
         strategy: "batch",

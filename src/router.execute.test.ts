@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { ethers } from "ethers";
 import { createRouter, CHAIN_IDS } from "./index.js";
+import { SDK_VERSION } from "./version.js";
 
 const router = createRouter(CHAIN_IDS.ARBITRUM);
 const amountIn = "1000000000000000";
@@ -22,7 +23,7 @@ async function run() {
 
   assert.equal(prepared.swapType, legacy.swapType);
   assert.deepEqual(prepared.calldata, legacy.calldata);
-  assert.equal(prepared.tradeInfo.sdkVersion, "2.7.1");
+  assert.equal(prepared.tradeInfo.sdkVersion, SDK_VERSION);
   assert.equal(
     prepared.tradeInfo.validUntil - prepared.tradeInfo.timestamp,
     60_000,

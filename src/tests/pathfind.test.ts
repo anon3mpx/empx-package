@@ -6,6 +6,7 @@ import {
   createRouter, CHAIN_IDS,
   EmpxError, ERROR_CODES,
 } from "../index.js";
+import { SDK_VERSION } from "../version.js";
 
 const CHAINS_TO_TEST = [
   { name: "Arbitrum", id: CHAIN_IDS.ARBITRUM, rpc: "https://arb1.arbitrum.io/rpc", token: "0xaf88d065e77c8cc2239327c5edb3a432268e5831" },
@@ -56,7 +57,7 @@ async function testChain(chain: typeof CHAINS_TO_TEST[number]) {
     assert(typeof tradeInfo.fee === "string", "getTradeInfo: has fee");
     assert(typeof tradeInfo.validUntil === "number", "getTradeInfo: has validUntil TTL");
     assert(tradeInfo.validUntil > Date.now(), "getTradeInfo: quote not yet expired");
-    assert(tradeInfo.sdkVersion === "2.7.1", "getTradeInfo: sdkVersion is 2.7.1");
+    assert(tradeInfo.sdkVersion === SDK_VERSION, `getTradeInfo: sdkVersion is ${SDK_VERSION}`);
     console.log(`  TradeInfo: amountIn=${tradeInfo.amountIn}, amountOut=${tradeInfo.amountOut}, fee=${tradeInfo.fee}bps, TTL=${tradeInfo.validUntil - Date.now()}ms`);
   } catch (err: any) {
     console.error(`  getTradeInfo error: ${err.message}`);
@@ -126,8 +127,8 @@ async function testChain(chain: typeof CHAINS_TO_TEST[number]) {
     assert(symbol.length >= 2, `getTokenSymbol: non-empty symbol (${symbol})`);
     console.log(`  Token symbol: ${symbol}`);
   } catch (err: any) {
-    console.log(`  Token symbol: unavailable (${err.message.split("\n")[0]})`);
-    assert(true, "getTokenSymbol: gracefully handles non-standard tokens");
+    console.error(`  getTokenSymbol error: ${err.message}`);
+    assert(false, "getTokenSymbol succeeds for standard stablecoin");
   }
 }
 

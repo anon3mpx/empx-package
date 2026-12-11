@@ -35,6 +35,8 @@ export interface FungiblePosition {
   positionTokenDecimals: number;
   balanceRaw: bigint;
   balance: number;
+  /** True when the receipt represents a debt liability (e.g. Aave V3 variable/stable debt token). */
+  isDebt?: boolean;
   /** 1 entry for 4626/aToken, 2 entries (token0, token1) for an LP. */
   underlying: UnderlyingAmount[];
 }

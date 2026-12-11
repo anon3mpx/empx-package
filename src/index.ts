@@ -91,6 +91,7 @@ export {
   CHAINS,
   stripRouterAbi,
 } from "./chains/index.js";
+export type { SupportedChainId } from "./chains/index.js";
 
 // ─── Fee management ───────────────────────────────────────────────────────────
 
@@ -207,52 +208,42 @@ export type {
 export { toWagmiTransaction } from "./adapters/wagmi.js";
 export type { WagmiTransactionRequest } from "./adapters/wagmi.js";
 
-// ─── Split routing (disabled, deprecated) ────────────────────────────────────
+// ─── Split routing (disabled, deprecated compatibility stubs) ────────────────
 // Kept for compatibility; every route/calldata entry point throws
-// SPLIT_UNAVAILABLE while split routing is disabled (src/core/splitFeature.ts).
-
-export { findBestSplitRouting } from "./core/splitSolver.js";
-export type {
-  SplitLeg, SplitPortfolio, SplitResult, SplitSolverOptions,
-} from "./core/splitSolver.js";
+// SPLIT_UNAVAILABLE while split routing is disabled (src/core/splitStubs.ts).
 
 export {
+  findBestSplitRouting,
   compareSplitEconomics,
   quoteSplitGasCosts,
   SPLIT_ECONOMICS_ERROR_CODES,
   SplitEconomicsError,
-} from "./core/splitEconomics.js";
-export type {
-  CompareSplitEconomicsInput,
-  QuoteNativeCostInTokenOut,
-  SplitEconomicsDependencies,
-  SplitGasCostQuote,
-  SplitGasCostQuoteInput,
-} from "./core/splitEconomics.js";
-
-export {
   extractSplitRevertReason,
   validateSplitExecution,
-} from "./core/splitSimulation.js";
-export type {
-  SplitSimulationDependencies,
-  SplitSimulationInput,
-} from "./core/splitSimulation.js";
-
-export {
   buildSplitMultiSwapCalldata,
   buildSplitMultiSwapWithIntegratorCalldata,
   buildSplitAggregateTradeInfo,
   pickSwapKind,
   SwapKind,
   SplitCalldataError,
-} from "./core/splitCalldata.js";
+} from "./core/splitStubs.js";
 export type {
+  SplitLeg,
+  SplitPortfolio,
+  SplitResult,
+  SplitSolverOptions,
+  CompareSplitEconomicsInput,
+  QuoteNativeCostInTokenOut,
+  SplitEconomicsDependencies,
+  SplitGasCostQuote,
+  SplitGasCostQuoteInput,
+  SplitSimulationDependencies,
+  SplitSimulationInput,
   SwapKindValue,
   SplitLegTrade,
   BuildSplitCalldataInput,
   SplitTradeInfoOptions,
-} from "./core/splitCalldata.js";
+} from "./core/splitStubs.js";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -270,6 +261,8 @@ export type {
   ApprovalCalldataOptions,
   SwapType,
   SwapResult,
+  ExecuteSwapResult,
+  FeeBreakdown,
   SplitRoutingMode,
   SplitSwapOptions,
   SplitSwapLegResult,

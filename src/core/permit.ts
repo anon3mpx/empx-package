@@ -1,12 +1,16 @@
-import { ethers } from "ethers";
-import type { Provider, Signer } from "ethers";
+import { Interface, Signature, type Provider, type Signer } from "ethers";
 import type { PermitSignature } from "../types.js";
 
-const ERC2612_PERMIT_METADATA_ABI = [
+const PERMIT_IFACE = new Interface([
   "function name() view returns (string)",
   "function version() view returns (string)",
   "function nonces(address owner) view returns (uint256)",
-] as const;
+]);
+const NAME_DATA = PERMIT_IFACE.encodeFunctionData("name");
+const VERSION_DATA = PERMIT_IFACE.encodeFunctionData("version");
+
+const MAX_STATIC_CACHE_PER_PROVIDER = 512;
+const staticMetaCache = new WeakMap<Provider, Map<string, { tokenName: string; tokenVersion: string }>>();
 
 export interface PermitTypedDataInput {
   tokenName: string;
@@ -73,42 +77,89 @@ export function buildPermitTypedData(input: PermitTypedDataInput) {
   };
 }
 
-export async function readPermitMetadata(input: PermitMetadataInput): Promise<PermitMetadata> {
-  const token = new ethers.Contract(
-    input.tokenAddress,
-    ERC2612_PERMIT_METADATA_ABI,
-    input.provider,
-  );
+async function readStaticTokenPermitMeta(
+  provider: Provider,
+  tokenAddress: string,
+): Promise<{ tokenName: string; tokenVersion: string }> {
+  const key = tokenAddress.toLowerCase();
+  let cache = staticMetaCache.get(provider);
+  const cached = cache?.get(key);
+  if (cached) return cached;
 
-  const tokenName = await token["name"]();
+  const [nameRaw, versionRaw] = await Promise.all([
+    provider.call({ to: tokenAddress, data: NAME_DATA }),
+    provider.call({ to: tokenAddress, data: VERSION_DATA }).catch(() => null),
+  ]);
+
+  const [tokenName] = PERMIT_IFACE.decodeFunctionResult("name", nameRaw);
   let tokenVersion = "1";
-  try {
-    tokenVersion = await token["version"]();
-  } catch {
-    tokenVersion = "1";
+  if (versionRaw && versionRaw !== "0x") {
+    try {
+      const [decodedVersion] = PERMIT_IFACE.decodeFunctionResult("version", versionRaw);
+      if (typeof decodedVersion === "string" && decodedVersion.length > 0) {
+        tokenVersion = decodedVersion;
+      }
+    } catch {
+      tokenVersion = "1";
+    }
   }
-  const nonce = await token["nonces"](input.owner);
 
-  return {
-    tokenName,
-    tokenVersion,
-    nonce: BigInt(nonce),
-  };
+  const entry = { tokenName: String(tokenName), tokenVersion };
+  if (!cache) {
+    cache = new Map();
+    staticMetaCache.set(provider, cache);
+  }
+  if (cache.size >= MAX_STATIC_CACHE_PER_PROVIDER) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, entry);
+  return entry;
+}
+
+async function readPermitNonce(
+  provider: Provider,
+  tokenAddress: string,
+  owner: string,
+): Promise<bigint> {
+  const raw = await provider.call({
+    to: tokenAddress,
+    data: PERMIT_IFACE.encodeFunctionData("nonces", [owner]),
+  });
+  const [nonce] = PERMIT_IFACE.decodeFunctionResult("nonces", raw);
+  return BigInt(nonce);
+}
+
+export async function readPermitMetadata(input: PermitMetadataInput): Promise<PermitMetadata> {
+  const [{ tokenName, tokenVersion }, nonce] = await Promise.all([
+    readStaticTokenPermitMeta(input.provider, input.tokenAddress),
+    readPermitNonce(input.provider, input.tokenAddress, input.owner),
+  ]);
+  return { tokenName, tokenVersion, nonce };
 }
 
 export async function signPermit(input: SignPermitInput): Promise<PermitSignature> {
-  const needsMetadata = input.tokenName == null || input.nonce == null;
-  const metadata = needsMetadata
-    ? await readPermitMetadata({
-      provider: input.provider ?? input.signer.provider!,
-      tokenAddress: input.tokenAddress,
-      owner: input.owner,
-    })
-    : undefined;
+  const provider = input.provider ?? input.signer.provider;
+  const needNameOrVersion = input.tokenName == null || (input.tokenVersion == null && provider != null);
+  const needNonce = input.nonce == null;
 
-  const tokenName = input.tokenName ?? metadata!.tokenName;
-  const tokenVersion = input.tokenVersion ?? metadata?.tokenVersion ?? "1";
-  const nonce = input.nonce ?? metadata!.nonce;
+  if ((input.tokenName == null || needNonce) && !provider) {
+    throw new Error("signPermit requires a connected signer or explicit provider when tokenName or nonce is omitted");
+  }
+
+  const [staticMeta, fetchedNonce] = await Promise.all([
+    needNameOrVersion && provider
+      ? readStaticTokenPermitMeta(provider, input.tokenAddress)
+      : Promise.resolve(undefined),
+    needNonce && provider
+      ? readPermitNonce(provider, input.tokenAddress, input.owner)
+      : Promise.resolve(undefined),
+  ]);
+
+  const tokenName = input.tokenName ?? staticMeta!.tokenName;
+  const tokenVersion = input.tokenVersion ?? staticMeta?.tokenVersion ?? "1";
+  const nonce = input.nonce ?? fetchedNonce!;
+
   const typed = buildPermitTypedData({
     tokenName,
     tokenVersion,
@@ -130,7 +181,7 @@ export async function signPermit(input: SignPermitInput): Promise<PermitSignatur
 }
 
 export function splitPermitSignature(signature: string, deadline?: string | bigint): PermitSignature {
-  const split = ethers.Signature.from(signature);
+  const split = Signature.from(signature);
   return {
     deadline: deadline ?? 0n,
     v: split.v,
