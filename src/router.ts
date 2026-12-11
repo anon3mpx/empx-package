@@ -45,6 +45,7 @@ import {
   validateTradeParams,
   validateAffiliateConfig,
   assertQuoteNotExpired,
+  assertNativeSwapsSupported,
   isValidAddress,
 } from "./core/validators.js";
 import { SDK_VERSION } from "./version.js";
@@ -433,10 +434,12 @@ export function createRouter(
     },
 
     getWrapCalldata(tradeInfo) {
+      assertNativeSwapsSupported(chainConfig);
       return getWrapCalldata(tradeInfo, chainConfig.WRAPPED_NATIVE);
     },
 
     getUnwrapCalldata(tradeInfo) {
+      assertNativeSwapsSupported(chainConfig);
       return getUnwrapCalldata(tradeInfo, chainConfig.WRAPPED_NATIVE);
     },
 

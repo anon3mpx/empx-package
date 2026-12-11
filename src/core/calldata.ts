@@ -8,6 +8,7 @@ import type {
   PermitSignature,
 } from "../types.js";
 import { ERC20_ABI, PLS_INTEGRATOR_ROUTER_ABI, ETH_INTEGRATOR_ROUTER_ABI } from "./abi.js";
+import { assertNativeSwapsSupported } from "./validators.js";
 
 const interfaceCache = new WeakMap<object[], Interface>();
 const functionNameCache = new WeakMap<object[], Set<string>>();
@@ -97,6 +98,7 @@ export function getSwapCalldata(
 export function getSwapFromNativeCalldata(
   tradeInfo: TradeInfo, toAddress: string, chainConfig: ChainConfig, feeBps: string,
 ): CalldataResult {
+  assertNativeSwapsSupported(chainConfig);
   validateTradeInfo(tradeInfo);
   validateAddress(toAddress, "toAddress");
   validateChainConfig(chainConfig);
@@ -112,6 +114,7 @@ export function getSwapFromNativeCalldata(
 export function getSwapToNativeCalldata(
   tradeInfo: TradeInfo, toAddress: string, chainConfig: ChainConfig, feeBps: string,
 ): CalldataResult {
+  assertNativeSwapsSupported(chainConfig);
   validateTradeInfo(tradeInfo);
   validateAddress(toAddress, "toAddress");
   validateChainConfig(chainConfig);
@@ -163,6 +166,7 @@ export function getSwapToNativeWithPermitCalldata(
   feeBps: string,
   permit: PermitSignature,
 ): CalldataResult {
+  assertNativeSwapsSupported(chainConfig);
   validateTradeInfo(tradeInfo);
   validateAddress(toAddress, "toAddress");
   validateChainConfig(chainConfig);
@@ -201,6 +205,7 @@ export function getAffiliateSwapFromNativeCalldata(
   tradeInfo: TradeInfo, toAddress: string,
   integratorId: string, chainConfig: ChainConfig, feeBps: string,
 ): CalldataResult {
+  assertNativeSwapsSupported(chainConfig);
   validateTradeInfo(tradeInfo);
   validateAddress(toAddress, "toAddress");
 
@@ -216,6 +221,7 @@ export function getAffiliateSwapToNativeCalldata(
   tradeInfo: TradeInfo, toAddress: string,
   integratorId: string, chainConfig: ChainConfig, feeBps: string,
 ): CalldataResult {
+  assertNativeSwapsSupported(chainConfig);
   validateTradeInfo(tradeInfo);
   validateAddress(toAddress, "toAddress");
 

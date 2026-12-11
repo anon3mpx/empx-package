@@ -177,6 +177,15 @@ HyperEVM (`999`), and Berachain (`80094`).
 | Rootstock | 30 | RBTC |
 | EthPOW | 10001 | ETHW |
 | HyperEVM | 999 | HYPE |
+| Robinhood Chain | 4663 | ETH |
+| Elysium | 99901 | HYPE |
+| Arc | 5042 | USDC (ERC-20 swaps only) |
+
+Arc has no wrapped native token, so its router swaps ERC-20 tokens only.
+On Arc (`5042`), every native-token entry point (swaps, quotes, wrap and
+unwrap) throws `INVALID_INPUT`. Use the USDC ERC-20 interface at
+`0x3600000000000000000000000000000000000000` instead. Chains that cannot
+swap their native token set `NATIVE_SWAPS_SUPPORTED: false`.
 
 ## API Reference
 
@@ -283,7 +292,8 @@ const result = await router.findBestPath(
 );
 ```
 
-Use `router.chain.NATIVE_ADDRESS` for native input or output tokens.
+Use `router.chain.NATIVE_ADDRESS` for native input or output tokens. On chains with
+`router.chain.NATIVE_SWAPS_SUPPORTED === false` (Arc), use ERC-20 tokens only.
 
 ### Trade Info
 
@@ -442,7 +452,7 @@ Recommended agent response shape:
     "fee": "28",
     "quoteId": "a3f2c1d4-...",
     "validUntil": 1712345678000,
-    "sdkVersion": "2.7.1"
+    "sdkVersion": "2.8.0"
   },
   "calldata": {
     "to": "0x...",

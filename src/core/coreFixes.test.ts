@@ -186,7 +186,7 @@ describe("core & wallet correctness regressions", () => {
         tradeInfo: {
           amountIn: "100", amountOut: "90", fee: "28", affiliateFee: "0", totalFeeBps: "28",
           amounts: ["100", "90"], path: [ADDR_A, ADDR_B], adapters: [ADDR_A], gasEstimate: "1",
-          quoteId: "q", timestamp: Date.now(), validUntil: Date.now() + 60_000, sdkVersion: "2.7.1",
+          quoteId: "q", timestamp: Date.now(), validUntil: Date.now() + 60_000, sdkVersion: "2.8.0",
         },
         calldata: { to: baseRouter.chain.ROUTER_ADDRESS, data: "0x1234", value: "0" },
         swapType: "ERC20ToERC20" as const,
@@ -230,7 +230,7 @@ describe("core & wallet correctness regressions", () => {
         tradeInfo: {
           amountIn: "100", amountOut: "90", fee: "28", affiliateFee: "0", totalFeeBps: "28",
           amounts: ["100", "90"], path: [ADDR_A, ADDR_B], adapters: [ADDR_A], gasEstimate: "1",
-          quoteId: "q", timestamp: Date.now(), validUntil: Date.now() + 60_000, sdkVersion: "2.7.1",
+          quoteId: "q", timestamp: Date.now(), validUntil: Date.now() + 60_000, sdkVersion: "2.8.0",
         },
         calldata: { to: baseRouter.chain.ROUTER_ADDRESS, data: "0x1234", value: "0" },
         swapType: "ERC20ToERC20" as const,
@@ -333,5 +333,40 @@ describe("core & wallet correctness regressions", () => {
     const nowSec = Math.floor(Date.now() / 1000);
     const validBefore = Number(signedPayloads[0].payload.authorization.validBefore);
     assert.ok(validBefore <= nowSec + 3_605, "huge maxTimeoutSeconds clamped to <= 1h");
+  });
+
+  it("rejects native-token swaps on Arc while keeping ERC-20 and other chains' native swaps", async () => {
+    const NATIVE = "0x0000000000000000000000000000000000000000";
+    const offline = {
+      call: async () => { throw new Error("RPC must not be reached"); },
+    } as unknown as Provider;
+    const isNativeRejection = (err: unknown) =>
+      err instanceof EmpxError && err.code === ERROR_CODES.INVALID_INPUT && /Native-token swaps/.test(err.message);
+
+    const arc = createRouter(CHAIN_IDS.ARC, offline);
+    const usdc = arc.chain.USD_STABLE;
+    const tradeInfo = {
+      amountIn: "1000000", amountOut: "1", fee: "9", affiliateFee: "0", totalFeeBps: "9",
+      amounts: ["1000000", "1"], path: [usdc, ADDR_A], adapters: [arc.chain.ADAPTERS[0]],
+      gasEstimate: "0", quoteId: "q", timestamp: Date.now(), validUntil: Date.now() + 60_000, sdkVersion: "test",
+    };
+
+    await assert.rejects(arc.swap("1000000", NATIVE, usdc, WALLET), isNativeRejection);
+    await assert.rejects(arc.swap("1000000", usdc, NATIVE, WALLET), isNativeRejection);
+    await assert.rejects(arc.getTradeInfo("1000000", NATIVE, usdc), isNativeRejection);
+    await assert.rejects(arc.findBestPath("1000000", usdc, NATIVE), isNativeRejection);
+    assert.throws(() => arc.getSwapFromNativeCalldata(tradeInfo, WALLET), isNativeRejection);
+    assert.throws(() => arc.getSwapToNativeCalldata(tradeInfo, WALLET), isNativeRejection);
+    assert.throws(() => arc.getWrapCalldata(tradeInfo), isNativeRejection);
+    assert.throws(() => arc.getUnwrapCalldata(tradeInfo), isNativeRejection);
+    assert.equal(arc.getSwapCalldata(tradeInfo, WALLET).to, arc.chain.ROUTER_ADDRESS);
+
+    const robinhood = createRouter(CHAIN_IDS.ROBINHOOD, offline);
+    const fromNative = robinhood.getSwapFromNativeCalldata(
+      { ...tradeInfo, path: [robinhood.chain.WRAPPED_NATIVE, robinhood.chain.USD_STABLE] },
+      WALLET,
+    );
+    assert.equal(fromNative.to, robinhood.chain.ROUTER_ADDRESS);
+    assert.equal(fromNative.value, "1000000");
   });
 });

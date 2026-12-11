@@ -1,5 +1,5 @@
 // ─── Input Validators ─────────────────────────────────────────────────────────
-import type { TradeInfo, AffiliateConfig } from "../types.js";
+import type { TradeInfo, AffiliateConfig, ChainInfo } from "../types.js";
 import { ERROR_CODES } from "../types.js";
 import { EmpxError } from "./errors.js";
 
@@ -92,6 +92,26 @@ export function validateTradeParams({
       { slippageBps, maxAllowed: MAX_SLIPPAGE_BPS },
     );
   }
+}
+
+/**
+ * Throws when a chain without native-swap support (NATIVE_SWAPS_SUPPORTED: false)
+ * is asked to swap, wrap, or unwrap its native token.  With no tokens given,
+ * throws whenever native swaps are unsupported (used by native-only entry points).
+ */
+export function assertNativeSwapsSupported(
+  chain: Pick<ChainInfo, "chainId" | "name" | "NATIVE_ADDRESS" | "NATIVE_SWAPS_SUPPORTED">,
+  ...tokens: string[]
+): void {
+  if (chain.NATIVE_SWAPS_SUPPORTED !== false) return;
+  const native = chain.NATIVE_ADDRESS.toLowerCase();
+  if (tokens.length > 0 && !tokens.some((t) => typeof t === "string" && t.toLowerCase() === native)) return;
+  throw new EmpxError(
+    ERROR_CODES.INVALID_INPUT,
+    `Native-token swaps are not supported on ${chain.name} (${chain.chainId}). Use an ERC-20 token address instead.`,
+    false,
+    { chainId: chain.chainId, ...(tokens.length > 0 ? { tokens } : {}) },
+  );
 }
 
 export function validateAffiliateConfig(config: AffiliateConfig): void {

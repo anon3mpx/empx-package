@@ -9,6 +9,14 @@ All notable changes to this SDK are documented here. Format follows
 
 ---
 
+## [2.8.0] - 2026-12-12
+
+### Added
+- Robinhood Chain (`4663`), Elysium (`99901`), and Arc (`5042`) in `src/chains/all_chains.json`, with `CHAIN_IDS.ROBINHOOD`, `CHAIN_IDS.ELYSIUM`, and `CHAIN_IDS.ARC`. Routers are `0x9F6296CA22c647E3Dc651772Ab1255A707db1C38`, `0x097797df06707cf77322E3f7620e29Fdb04268d3`, and `0x2eA2Dd74Fa94eb5e6D2479b5F5d5b986C35691E7`. Adapter and trusted-token lists match each live router. These chains use single-route swaps only.
+- Optional `NATIVE_SWAPS_SUPPORTED` chain field. Arc sets it to `false` because its router has no wrapped native token. On Arc, native-token swaps, quotes, native calldata builders, and wrap/unwrap calldata throw `INVALID_INPUT`. Swap ERC-20 USDC (`0x3600000000000000000000000000000000000000`) instead.
+
+---
+
 ## [2.7.1] - 2026-12-07
 
 ### Fixed

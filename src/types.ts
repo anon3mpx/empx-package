@@ -9,6 +9,9 @@ export interface ChainInfo {
   ROUTER_ADDRESS: string; NATIVE_ADDRESS: string; WRAPPED_NATIVE: string;
   USD_STABLE: string; USD_STABLE_DECIMALS: number;
   STABLE_TOKENS: string[]; TRUSTED_TOKENS: string[]; ADAPTERS: string[];
+  /** False when the router has no wrapped native token (e.g. Arc), so the
+   *  native gas token cannot be swapped, wrapped, or unwrapped.  Default: true. */
+  NATIVE_SWAPS_SUPPORTED?: boolean;
   /** Chain-specific adapter allowlist used only by split-route discovery. */
   SPLIT_ADAPTERS?: string[];
   /** Ordered high-liquidity intermediary tokens used by split-route discovery. */

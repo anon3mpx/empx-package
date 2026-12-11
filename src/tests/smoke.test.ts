@@ -36,7 +36,7 @@ function assert(condition: boolean, name: string, detail?: string) {
 console.log("\n─── Chain registry ───");
 
 const allChains = getAllChains();
-assert(allChains.length >= 14, "getAllChains returns >= 14 chains", `got ${allChains.length}`);
+assert(allChains.length >= 17, "getAllChains returns >= 17 chains", `got ${allChains.length}`);
 
 const chainIds = getSupportedChainIds();
 assert(chainIds.includes(42161), "getSupportedChainIds includes Arbitrum");
@@ -78,6 +78,25 @@ assert(
   getChainConfig(CHAIN_IDS.ARBITRUM).ROUTER_ADDRESS === "0x6A061aAfd032e6D4662204fb459110D786498E3e",
   "Arbitrum uses current router deployment",
 );
+
+const NEW_CHAIN_DEPLOYMENTS = [
+  { id: CHAIN_IDS.ROBINHOOD, chainId: 4663, router: "0x9F6296CA22c647E3Dc651772Ab1255A707db1C38", adapters: 32, native: true },
+  { id: CHAIN_IDS.ELYSIUM, chainId: 99901, router: "0x097797df06707cf77322E3f7620e29Fdb04268d3", adapters: 5, native: true },
+  { id: CHAIN_IDS.ARC, chainId: 5042, router: "0x2eA2Dd74Fa94eb5e6D2479b5F5d5b986C35691E7", adapters: 16, native: false },
+];
+for (const dep of NEW_CHAIN_DEPLOYMENTS) {
+  assert(dep.id === dep.chainId, `CHAIN_IDS entry for ${dep.chainId}`);
+  const cfg = getChainConfig(dep.id);
+  assert(cfg.ROUTER_ADDRESS === dep.router, `Chain ${dep.chainId} uses its deployed router`);
+  assert(cfg.ADAPTERS.length === dep.adapters, `Chain ${dep.chainId} has ${dep.adapters} adapters`, `got ${cfg.ADAPTERS.length}`);
+  assert(cfg.routerAbi === ETH_ROUTER_ABI, `Chain ${dep.chainId} uses ETH_ROUTER_ABI`);
+  assert(cfg.USD_STABLE_DECIMALS === 6, `Chain ${dep.chainId} USD stable has 6 decimals`);
+  assert(!cfg.MULTICALL_ROUTER_ADDRESS && !cfg.SPLIT_EXECUTION_ENABLED, `Chain ${dep.chainId} has no split routing config`);
+  assert((cfg.NATIVE_SWAPS_SUPPORTED !== false) === dep.native, `Chain ${dep.chainId} native swap support = ${dep.native}`);
+  for (const addr of [cfg.ROUTER_ADDRESS, cfg.WRAPPED_NATIVE, cfg.USD_STABLE, ...cfg.ADAPTERS, ...cfg.TRUSTED_TOKENS]) {
+    assert(isValidAddress(addr), `Chain ${dep.chainId} address is valid: ${addr}`);
+  }
+}
 
 const baseSplitAdapters = getChainConfig(CHAIN_IDS.BASE).SPLIT_ADAPTERS ?? [];
 assert(

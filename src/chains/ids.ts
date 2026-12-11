@@ -13,6 +13,9 @@ export const CHAIN_IDS = {
   ROOTSTOCK: 30,
   HYPEREVM: 999,
   ETHW: 10001,
+  ROBINHOOD: 4663,
+  ELYSIUM: 99901,
+  ARC: 5042,
 } as const;
 
 export type SupportedChainId = (typeof CHAIN_IDS)[keyof typeof CHAIN_IDS];

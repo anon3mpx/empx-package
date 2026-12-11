@@ -5,6 +5,7 @@
 import { Interface, type Provider } from "ethers";
 import type { ChainConfig, PathResult } from "../types.js";
 import { EmpxError } from "./errors.js";
+import { assertNativeSwapsSupported } from "./validators.js";
 
 const FIND_BEST_PATH_IFACE = new Interface([
   "function findBestPath(uint256 _amountIn, address _tokenIn, address _tokenOut, uint256 _maxSteps) view returns (tuple(uint256[] amounts, address[] adapters, address[] path, uint256 gasEstimate))",
@@ -32,6 +33,7 @@ export async function findBestPath(
   blockTag?: number,
 ): Promise<PathResult> {
   validateMaxSteps(maxSteps);
+  assertNativeSwapsSupported(chainConfig, tokenIn, tokenOut);
 
   if (!chainConfig.routerAbi) {
     throw new Error(`chainConfig for ${chainConfig.name} is missing routerAbi`);
