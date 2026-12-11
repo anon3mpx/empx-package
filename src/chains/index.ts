@@ -4,50 +4,54 @@ import { ETH_ROUTER_ABI, PLS_ROUTER_ABI } from "../core/abi.js";
 import { EmpxError } from "../core/errors.js";
 import { ERROR_CODES } from "../types.js";
 import { applyAffiliateChainOverrides } from "../affiliate/chains.js";
+import { CHAIN_IDS, type SupportedChainId } from "./ids.js";
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
+export { CHAIN_IDS, type SupportedChainId };
+
 const rawChainData = require("./all_chains.json") as Record<string, Record<string, unknown>>;
-
-export const CHAIN_IDS = {
-  PULSECHAIN: 369, BSC: 56, ARBITRUM: 42161, BASE: 8453, POLYGON: 137,
-  AVALANCHE: 43114, OPTIMISM: 10, MONAD: 143, SONIC: 146, SEI: 1329,
-  BERACHAIN: 80094, ROOTSTOCK: 30, HYPEREVM: 999, ETHW: 10001,
-} as const;
-
-export type SupportedChainId = (typeof CHAIN_IDS)[keyof typeof CHAIN_IDS];
 
 export const CHAINS: Record<number, ChainConfig> = {};
 for (const raw of Object.values(rawChainData)) {
+  const { usesPLS, ...info } = raw;
   const cfg: ChainConfig = {
-    ...(raw as unknown as ChainInfo),
-    routerAbi: raw["usesPLS"] ? PLS_ROUTER_ABI : ETH_ROUTER_ABI,
+    ...(info as unknown as ChainInfo),
+    routerAbi: usesPLS ? PLS_ROUTER_ABI : ETH_ROUTER_ABI,
   };
-  CHAINS[cfg.chainId] = cfg;
+  Object.freeze(cfg.nativeCurrency);
+  Object.freeze(cfg.nativeSwapFns);
+  Object.freeze(cfg.STABLE_TOKENS);
+  Object.freeze(cfg.TRUSTED_TOKENS);
+  Object.freeze(cfg.ADAPTERS);
+  if (cfg.SPLIT_ADAPTERS) Object.freeze(cfg.SPLIT_ADAPTERS);
+  if (cfg.SPLIT_BRIDGE_TOKENS) Object.freeze(cfg.SPLIT_BRIDGE_TOKENS);
+  CHAINS[cfg.chainId] = Object.freeze(cfg);
 }
+
+const SUPPORTED_CHAIN_IDS: readonly number[] = Object.freeze(Object.keys(CHAINS).map(Number));
+const ALL_CHAINS: readonly ChainConfig[] = Object.freeze(Object.values(CHAINS));
 
 export function getChainConfig(chainId: number, integratorId?: string): ChainConfig {
   const config = CHAINS[chainId];
   if (!config) {
     throw new EmpxError(
       ERROR_CODES.INVALID_CHAIN,
-      `Unsupported chainId: ${chainId}. Supported: ${Object.keys(CHAINS).join(", ")}`,
+      `Unsupported chainId: ${chainId}. Supported: ${SUPPORTED_CHAIN_IDS.join(", ")}`,
       false,
-      { chainId, supported: Object.keys(CHAINS).map(Number) }
+      { chainId, supported: [...SUPPORTED_CHAIN_IDS] },
     );
   }
-  return integratorId != null ? applyAffiliateChainOverrides(config) : config;
+  return integratorId ? applyAffiliateChainOverrides(config) : config;
 }
 
 export function getAllChains(): ChainConfig[] {
-  return Object.values(CHAINS);
+  return [...ALL_CHAINS];
 }
 
 export function getSupportedChainIds(): number[] {
-  return Object.keys(CHAINS).map(Number);
+  return [...SUPPORTED_CHAIN_IDS];
 }
 
 export function stripRouterAbi(cfg: ChainConfig): ChainInfo {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { routerAbi: _abi, ...info } = cfg;
   return info as ChainInfo;
 }

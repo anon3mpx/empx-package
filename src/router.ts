@@ -1,19 +1,26 @@
 // ─── Router Factory ───────────────────────────────────────────────────────────
-import { ethers } from "ethers";
-import type { Provider } from "ethers";
+import {
+  AbstractSigner,
+  FallbackProvider,
+  Interface,
+  JsonRpcProvider,
+  formatUnits,
+  type Provider,
+  type Signer,
+} from "ethers";
 import type {
   EmpxRouter, ChainInfo, TradeInfo, PathResult, AllowanceResult,
-  CalldataResult, SwapResult, QuoteUSDResult, AffiliateConfig,
+  CalldataResult, SwapResult, AffiliateConfig,
   AffiliateEarning, RouterConfig, FeeResolutionContext, ProviderInput,
-  BatchRouterConfig, SplitSwapOptions,
-  SplitSwapResult,
+  BatchRouterConfig, SplitSwapOptions, SplitSwapResult,
 } from "./types.js";
 import { ERROR_CODES } from "./types.js";
 import { getChainConfig, getSupportedChainIds, stripRouterAbi } from "./chains/index.js";
 import { findBestPath } from "./core/pathfinder.js";
 import {
-  getProtocolFeeBps, applyProtocolFee as applyFee,
-  calculateAffiliateAmount, affiliateAbsoluteBps,
+  applyProtocolFee as applyFee,
+  calculateAffiliateAmount,
+  affiliateAbsoluteBps,
 } from "./core/fees.js";
 import { createFeeResolver } from "./core/routerFees.js";
 import {
@@ -28,21 +35,25 @@ import {
   getTokenPriceUSD, getQuoteUSD, getMultipleTokenPricesUSD,
   getTokenDecimals, getTokenSymbol,
 } from "./core/quotes.js";
-import { ERC20_ABI } from "./core/abi.js";
 import { EmpxError } from "./core/errors.js";
 import {
-  prepareSplitQuote,
-  prepareSplitSwap,
-  validatePreparedSplitSwap,
-} from "./core/splitSwap.js";
-import { assertSplitRoutingEnabled, isSplitRoutingEnabled } from "./core/splitFeature.js";
+  assertSplitRoutingMode,
+  splitDisabledError,
+  toSingleSplitQuote,
+} from "./core/splitStubs.js";
 import {
-  validateTradeParams, validateAffiliateConfig,
-  assertQuoteNotExpired, isValidAddress,
+  validateTradeParams,
+  validateAffiliateConfig,
+  assertQuoteNotExpired,
+  isValidAddress,
 } from "./core/validators.js";
+import { SDK_VERSION } from "./version.js";
 
-const SDK_VERSION = "2.7.1";
 const QUOTE_TTL_MS = 60_000;
+const INTEGRATOR_ID_RE = /^0x[0-9a-fA-F]{64}$/;
+const ERC20_ALLOWANCE_IFACE = new Interface([
+  "function allowance(address owner, address spender) view returns (uint256)",
+]);
 
 // ─── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -57,22 +68,34 @@ function hasTokenCycle(path: string[]): boolean {
 }
 
 function validateIntegratorId(integratorId: string): void {
-  if (typeof integratorId !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(integratorId)) {
+  if (typeof integratorId !== "string" || !INTEGRATOR_ID_RE.test(integratorId)) {
     throw new EmpxError(
       ERROR_CODES.INVALID_INPUT,
       `integratorId must be a bytes32 hex string, got: ${integratorId}`,
-      false, { integratorId }
+      false,
+      { integratorId },
     );
   }
+}
+
+function isSignerLike(value: unknown): value is Signer {
+  if (value instanceof AbstractSigner) return true;
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Record<string, unknown>;
+  return typeof candidate.getAddress === "function" && typeof candidate.sendTransaction === "function";
+}
+
+function createStaticRpcProvider(url: string, chainId: number): JsonRpcProvider {
+  return new JsonRpcProvider(url, chainId, { staticNetwork: true });
 }
 
 function resolveProviderInput(
   chainId: number,
   defaultRpcUrl: string,
-  provider?: ProviderInput
-): { provider: Provider; signer?: ethers.Signer } {
+  provider?: ProviderInput,
+): { provider: Provider; signer?: Signer } {
   if (!provider) {
-    return { provider: new ethers.JsonRpcProvider(defaultRpcUrl, chainId) };
+    return { provider: createStaticRpcProvider(defaultRpcUrl, chainId) };
   }
 
   if (Array.isArray(provider)) {
@@ -81,30 +104,35 @@ function resolveProviderInput(
         ERROR_CODES.INVALID_INPUT,
         "RPC URL fallback array must contain at least one URL",
         false,
-        { chainId }
+        { chainId },
       );
     }
 
     const configs = provider.map((url, index) => ({
-      provider: new ethers.JsonRpcProvider(url, chainId),
+      provider: createStaticRpcProvider(url, chainId),
       priority: index + 1,
       stallTimeout: 1_000,
       weight: 1,
     }));
 
     return {
-      provider: new ethers.FallbackProvider(configs, chainId, { quorum: 1 }),
+      provider: new FallbackProvider(configs, chainId, { quorum: 1 }),
     };
   }
 
   if (typeof provider === "string") {
-    return { provider: new ethers.JsonRpcProvider(provider, chainId) };
+    return { provider: createStaticRpcProvider(provider, chainId) };
   }
 
-  if (provider instanceof ethers.AbstractSigner) {
+  if (isSignerLike(provider)) {
+    const resolvedProvider = provider.provider ?? createStaticRpcProvider(defaultRpcUrl, chainId);
+    const hasCustomSend = Object.prototype.hasOwnProperty.call(provider, "sendTransaction");
+    const connectedSigner = !provider.provider && !hasCustomSend && typeof provider.connect === "function"
+      ? provider.connect(resolvedProvider)
+      : provider;
     return {
-      signer: provider,
-      provider: provider.provider ?? new ethers.JsonRpcProvider(defaultRpcUrl, chainId),
+      signer: connectedSigner,
+      provider: resolvedProvider,
     };
   }
 
@@ -117,7 +145,7 @@ function validateBatchRouterInput(chainIds: number[], config: BatchRouterConfig)
       ERROR_CODES.INVALID_INPUT,
       "createRouters requires at least one chain ID",
       false,
-      { chainIds }
+      { chainIds },
     );
   }
 
@@ -129,12 +157,10 @@ function validateBatchRouterInput(chainIds: number[], config: BatchRouterConfig)
         ERROR_CODES.INVALID_INPUT,
         `chainId must be an integer, got: ${chainId}`,
         false,
-        { chainId }
+        { chainId },
       );
     }
-    if (seen.has(chainId)) {
-      duplicates.push(chainId);
-    }
+    if (seen.has(chainId)) duplicates.push(chainId);
     seen.add(chainId);
   }
 
@@ -143,7 +169,7 @@ function validateBatchRouterInput(chainIds: number[], config: BatchRouterConfig)
       ERROR_CODES.INVALID_INPUT,
       `createRouters received duplicate chain IDs: ${duplicates.join(", ")}`,
       false,
-      { duplicates }
+      { duplicates },
     );
   }
 
@@ -154,7 +180,7 @@ function validateBatchRouterInput(chainIds: number[], config: BatchRouterConfig)
         ERROR_CODES.INVALID_INPUT,
         `Provider override chainId ${key} is not included in createRouters chainIds`,
         false,
-        { chainIds, providerChainId: key }
+        { chainIds, providerChainId: key },
       );
     }
   }
@@ -165,21 +191,12 @@ function validateBatchRouterInput(chainIds: number[], config: BatchRouterConfig)
 export function createRouter(
   chainId: number,
   provider?: ProviderInput,
-  config: RouterConfig = {}
+  config: RouterConfig = {},
 ): EmpxRouter {
-  return createSingleRouter(chainId, provider, config);
-}
-
-function createSingleRouter(
-  chainId: number,
-  provider?: ProviderInput,
-  config: RouterConfig = {}
-): EmpxRouter {
-  // Validate config
-  if (config.integratorId) {
+  if (config.integratorId !== undefined) {
     validateIntegratorId(config.integratorId);
   }
-  if (config.affiliate) {
+  if (config.affiliate !== undefined) {
     validateAffiliateConfig(config.affiliate);
   }
 
@@ -189,7 +206,6 @@ function createSingleRouter(
   const affiliateConfig: AffiliateConfig | undefined = config.affiliate;
   const resolveFeeBps = createFeeResolver(config, chainConfig);
 
-  // ─── Resolve provider ────────────────────────────────────────────────────────
   const resolvedProvider = resolveProviderInput(chainId, chainConfig.rpcUrl, provider);
   const _provider = resolvedProvider.provider;
   const _signer = resolvedProvider.signer;
@@ -197,7 +213,7 @@ function createSingleRouter(
   // ─── Internal helpers ─────────────────────────────────────────────────────────
 
   async function findBestPathPreferAcyclic(
-    amountIn: string | bigint, tokenIn: string, tokenOut: string, maxSteps: number
+    amountIn: string | bigint, tokenIn: string, tokenOut: string, maxSteps: number,
   ): Promise<PathResult> {
     try {
       const primary = await findBestPath(_provider, chainConfig, amountIn, tokenIn, tokenOut, maxSteps);
@@ -207,7 +223,9 @@ function createSingleRouter(
         try {
           const candidate = await findBestPath(_provider, chainConfig, amountIn, tokenIn, tokenOut, steps);
           if (!hasTokenCycle(candidate.path)) return candidate;
-        } catch { /* keep trying */ }
+        } catch (retryErr) {
+          if (retryErr instanceof EmpxError) throw retryErr;
+        }
       }
       return primary;
     } catch (err) {
@@ -219,11 +237,28 @@ function createSingleRouter(
 
   function buildTradeInfo(
     pathResult: PathResult, slippageBps: number,
-    protocolFeeBps: bigint, originalAmountIn: string | bigint
+    protocolFeeBps: bigint, originalAmountIn: string | bigint,
   ): TradeInfo {
-    const rawAmountOut = BigInt(pathResult.amounts[pathResult.amounts.length - 1]);
-    const amountOut = (rawAmountOut * BigInt(10000 - slippageBps)) / BigInt(10000);
+    if (!pathResult.amounts || pathResult.amounts.length < 2) {
+      throw new EmpxError(
+        ERROR_CODES.NO_ROUTE_FOUND,
+        "On-chain router returned an empty swap path",
+        true,
+        { path: pathResult.path, amounts: pathResult.amounts },
+      );
+    }
 
+    const rawAmountOut = BigInt(pathResult.amounts[pathResult.amounts.length - 1]);
+    if (rawAmountOut <= 0n) {
+      throw new EmpxError(
+        ERROR_CODES.INSUFFICIENT_LIQUIDITY,
+        "On-chain router returned zero output amount",
+        true,
+        { path: pathResult.path, amounts: pathResult.amounts },
+      );
+    }
+
+    const amountOut = (rawAmountOut * BigInt(10_000 - slippageBps)) / 10_000n;
     const affiliateFeeBps = affiliateConfig
       ? affiliateAbsoluteBps(protocolFeeBps, affiliateConfig.feeBps)
       : 0;
@@ -244,89 +279,91 @@ function createSingleRouter(
       validUntil: now + QUOTE_TTL_MS,
       sdkVersion: SDK_VERSION,
     };
-    if (integratorId) {
-      ti.integratorId = integratorId;
-    }
+    if (integratorId) ti.integratorId = integratorId;
     return ti;
   }
 
   function buildWrapTradeInfo(amountIn: string | bigint, path: string[]): TradeInfo {
     const now = Date.now();
+    const amountStr = amountIn.toString();
     const ti: TradeInfo = {
-      amountIn: amountIn.toString(), amountOut: amountIn.toString(),
-      fee: "0", affiliateFee: "0", totalFeeBps: "0",
-      amounts: [amountIn.toString(), amountIn.toString()],
-      path, adapters: [], gasEstimate: "0",
-      quoteId: crypto.randomUUID(), timestamp: now,
-      validUntil: now + QUOTE_TTL_MS, sdkVersion: SDK_VERSION,
+      amountIn: amountStr,
+      amountOut: amountStr,
+      fee: "0",
+      affiliateFee: "0",
+      totalFeeBps: "0",
+      amounts: [amountStr, amountStr],
+      path,
+      adapters: [],
+      gasEstimate: "0",
+      quoteId: crypto.randomUUID(),
+      timestamp: now,
+      validUntil: now + QUOTE_TTL_MS,
+      sdkVersion: SDK_VERSION,
     };
-    if (integratorId) {
-      ti.integratorId = integratorId;
-    }
+    if (integratorId) ti.integratorId = integratorId;
     return ti;
   }
 
   async function checkAllowanceInternal(
-    tokenAddress: string, ownerAddress: string, requiredAmount: string | bigint,
+    tokenAddress: string,
+    ownerAddress: string,
+    requiredAmount: string | bigint,
     spenderAddress = chainConfig.ROUTER_ADDRESS,
   ): Promise<AllowanceResult> {
-    const token = new ethers.Contract(tokenAddress, ERC20_ABI as ethers.InterfaceAbi, _provider);
-    const allowance = await token["allowance"](ownerAddress, spenderAddress);
+    const data = ERC20_ALLOWANCE_IFACE.encodeFunctionData("allowance", [ownerAddress, spenderAddress]);
+    const raw = await _provider.call({ to: tokenAddress, data });
+    const [allowance] = ERC20_ALLOWANCE_IFACE.decodeFunctionResult("allowance", raw);
+    const allowanceBigInt = BigInt(allowance);
     return {
-      approved: allowance >= BigInt(requiredAmount),
-      allowance: allowance.toString(),
+      approved: allowanceBigInt >= BigInt(requiredAmount),
+      allowance: allowanceBigInt.toString(),
     };
   }
 
-  function getFeeBps(
-    feeContext?: FeeResolutionContext,
-    tokenIn?: string,
-    tokenOut?: string,
-  ): bigint {
-    return resolveFeeBps(feeContext, tokenIn, tokenOut);
-  }
-
-  function requireMulticallAddress(): string {
-    assertSplitRoutingEnabled("split approvals");
-    const address = chainConfig.MULTICALL_ROUTER_ADDRESS;
-    if (!address) {
-      throw new EmpxError(
-        ERROR_CODES.SPLIT_UNAVAILABLE,
-        `Split routing is not deployed on chain ${chainConfig.chainId}`,
-        false,
-        { chainId: chainConfig.chainId },
-      );
-    }
-    return address;
-  }
-
-  // ─── Calldata helpers (auto-select standard vs integrator ABI) ───────────────
-
   function buildSwapCalldata(tradeInfo: TradeInfo, toAddress: string): CalldataResult {
     assertQuoteNotExpired(tradeInfo);
-    const fee = tradeInfo.fee;
-    if (integratorId) {
-      return getAffiliateSwapCalldata(tradeInfo, toAddress, integratorId, chainConfig, fee);
-    }
-    return getSwapCalldata(tradeInfo, toAddress, chainConfig, fee);
+    return integratorId
+      ? getAffiliateSwapCalldata(tradeInfo, toAddress, integratorId, chainConfig, tradeInfo.fee)
+      : getSwapCalldata(tradeInfo, toAddress, chainConfig, tradeInfo.fee);
   }
 
   function buildSwapFromNativeCalldata(tradeInfo: TradeInfo, toAddress: string): CalldataResult {
     assertQuoteNotExpired(tradeInfo);
-    const fee = tradeInfo.fee;
-    if (integratorId) {
-      return getAffiliateSwapFromNativeCalldata(tradeInfo, toAddress, integratorId, chainConfig, fee);
-    }
-    return getSwapFromNativeCalldata(tradeInfo, toAddress, chainConfig, fee);
+    return integratorId
+      ? getAffiliateSwapFromNativeCalldata(tradeInfo, toAddress, integratorId, chainConfig, tradeInfo.fee)
+      : getSwapFromNativeCalldata(tradeInfo, toAddress, chainConfig, tradeInfo.fee);
   }
 
   function buildSwapToNativeCalldata(tradeInfo: TradeInfo, toAddress: string): CalldataResult {
     assertQuoteNotExpired(tradeInfo);
-    const fee = tradeInfo.fee;
-    if (integratorId) {
-      return getAffiliateSwapToNativeCalldata(tradeInfo, toAddress, integratorId, chainConfig, fee);
+    return integratorId
+      ? getAffiliateSwapToNativeCalldata(tradeInfo, toAddress, integratorId, chainConfig, tradeInfo.fee)
+      : getSwapToNativeCalldata(tradeInfo, toAddress, chainConfig, tradeInfo.fee);
+  }
+
+  async function getTradeInfoValidated(
+    amountIn: string | bigint,
+    tokenIn: string,
+    tokenOut: string,
+    maxSteps: number,
+    slippageBps: number,
+    feeContext?: FeeResolutionContext,
+  ): Promise<TradeInfo> {
+    const feeBps = resolveFeeBps(feeContext, tokenIn, tokenOut);
+    const effectiveAmountIn = applyFee(amountIn, feeBps);
+
+    if (effectiveAmountIn <= 0n) {
+      throw new EmpxError(
+        ERROR_CODES.AMOUNT_TOO_SMALL,
+        "amountIn is too small after protocol fee deduction",
+        false,
+        { amountIn: amountIn.toString(), fee: feeBps.toString() },
+      );
     }
-    return getSwapToNativeCalldata(tradeInfo, toAddress, chainConfig, fee);
+
+    const pathResult = await findBestPathPreferAcyclic(effectiveAmountIn, tokenIn, tokenOut, maxSteps);
+    return buildTradeInfo(pathResult, slippageBps, feeBps, amountIn);
   }
 
   // ─── Public API ───────────────────────────────────────────────────────────────
@@ -338,7 +375,7 @@ function createSingleRouter(
     integratorId,
 
     isSplitAvailable() {
-      return isSplitRoutingEnabled() && Boolean(chainConfig.MULTICALL_ROUTER_ADDRESS);
+      return false;
     },
 
     findBestPath(amountIn, tokenIn, tokenOut, maxSteps = 3) {
@@ -346,20 +383,11 @@ function createSingleRouter(
     },
 
     async getTradeInfo(amountIn, tokenIn, tokenOut, maxSteps = 3, slippageBps = 200, feeContext) {
-      validateTradeParams({ amountIn, tokenIn, tokenOut, maxSteps, slippageBps, nativeAddress: chainConfig.NATIVE_ADDRESS });
-      const feeBps = getFeeBps(feeContext, tokenIn, tokenOut);
-      const effectiveAmountIn = applyFee(amountIn, feeBps);
-
-      if (effectiveAmountIn <= BigInt(0)) {
-        throw new EmpxError(
-          ERROR_CODES.AMOUNT_TOO_SMALL,
-          "amountIn is too small after protocol fee deduction",
-          false, { amountIn: amountIn.toString(), fee: feeBps.toString() }
-        );
-      }
-
-      const pathResult = await findBestPathPreferAcyclic(effectiveAmountIn, tokenIn, tokenOut, maxSteps);
-      return buildTradeInfo(pathResult, slippageBps, feeBps, amountIn);
+      validateTradeParams({
+        amountIn, tokenIn, tokenOut, maxSteps, slippageBps,
+        nativeAddress: chainConfig.NATIVE_ADDRESS,
+      });
+      return getTradeInfoValidated(amountIn, tokenIn, tokenOut, maxSteps, slippageBps, feeContext);
     },
 
     checkAllowance(tokenAddress, ownerAddress, requiredAmount) {
@@ -385,7 +413,7 @@ function createSingleRouter(
           ERROR_CODES.INVALID_INPUT,
           "Permit calldata is not available for integrator-router swaps yet.",
           false,
-          { integratorId }
+          { integratorId },
         );
       }
       return getSwapWithPermitCalldata(tradeInfo, toAddress, chainConfig, tradeInfo.fee, permit);
@@ -398,7 +426,7 @@ function createSingleRouter(
           ERROR_CODES.INVALID_INPUT,
           "Permit calldata is not available for integrator-router swaps yet.",
           false,
-          { integratorId }
+          { integratorId },
         );
       }
       return getSwapToNativeWithPermitCalldata(tradeInfo, toAddress, chainConfig, tradeInfo.fee, permit);
@@ -427,58 +455,17 @@ function createSingleRouter(
       toAddress: string,
       options: SplitSwapOptions = {},
     ) {
-      const feeBps = getFeeBps(options.feeContext, tokenIn, tokenOut);
-      const affiliateFeeBps = affiliateConfig
-        ? affiliateAbsoluteBps(feeBps, affiliateConfig.feeBps).toString()
-        : "0";
-
-      return prepareSplitSwap(
-        {
-          amountIn,
-          tokenIn,
-          tokenOut,
-          recipient: toAddress,
-          options,
-        },
-        {
-          provider: _provider,
-          chainConfig,
-          feeBps,
-          affiliateFeeBps,
-          sdkVersion: SDK_VERSION,
-          integratorId,
-          singleFallback: async (solverResult) => {
-            const solverLeg = solverResult?.routing === "single"
-              ? solverResult.legs[0]
-              : undefined;
-
-            if (solverLeg && !hasTokenCycle(solverLeg.path.path)) {
-              const tradeInfo = buildTradeInfo(
-                solverLeg.path,
-                options.slippageBps ?? 200,
-                feeBps,
-                amountIn,
-              );
-              const calldata = buildSwapCalldata(tradeInfo, toAddress);
-              return {
-                tradeInfo,
-                calldata,
-                swapType: "ERC20ToERC20" as const,
-              };
-            }
-
-            return router.swap(
-              amountIn,
-              tokenIn,
-              tokenOut,
-              toAddress,
-              options.maxSteps ?? 3,
-              options.slippageBps ?? 200,
-              options.feeContext,
-            );
-          },
-        },
+      assertSplitRoutingMode(options.routing, "splitSwap");
+      const single = await router.swap(
+        amountIn,
+        tokenIn,
+        tokenOut,
+        toAddress,
+        options.maxSteps ?? 3,
+        options.slippageBps ?? 200,
+        options.feeContext,
       );
+      return { ...single, routing: "single" as const };
     },
 
     async quoteSplitSwap(
@@ -488,107 +475,69 @@ function createSingleRouter(
       toAddress: string,
       options: SplitSwapOptions = {},
     ) {
-      const feeBps = getFeeBps(options.feeContext, tokenIn, tokenOut);
-      const affiliateFeeBps = affiliateConfig
-        ? affiliateAbsoluteBps(feeBps, affiliateConfig.feeBps).toString()
-        : "0";
-
-      return prepareSplitQuote(
-        {
-          amountIn,
-          tokenIn,
-          tokenOut,
-          recipient: toAddress,
-          options,
-        },
-        {
-          provider: _provider,
-          chainConfig,
-          feeBps,
-          affiliateFeeBps,
-          sdkVersion: SDK_VERSION,
-          integratorId,
-          singleFallback: async (solverResult) => {
-            const solverLeg = solverResult?.routing === "single"
-              ? solverResult.legs[0]
-              : undefined;
-            if (solverLeg && !hasTokenCycle(solverLeg.path.path)) {
-              const tradeInfo = buildTradeInfo(
-                solverLeg.path,
-                options.slippageBps ?? 200,
-                feeBps,
-                amountIn,
-              );
-              return {
-                tradeInfo,
-                calldata: buildSwapCalldata(tradeInfo, toAddress),
-                swapType: "ERC20ToERC20" as const,
-              };
-            }
-            return router.swap(
-              amountIn,
-              tokenIn,
-              tokenOut,
-              toAddress,
-              options.maxSteps ?? 3,
-              options.slippageBps ?? 200,
-              options.feeContext,
-            );
-          },
-        },
+      assertSplitRoutingMode(options.routing, "quoteSplitSwap");
+      const single = await router.swap(
+        amountIn,
+        tokenIn,
+        tokenOut,
+        toAddress,
+        options.maxSteps ?? 3,
+        options.slippageBps ?? 200,
+        options.feeContext,
       );
+      return toSingleSplitQuote(single);
     },
 
-    validateSplitSwap(prepared: SplitSwapResult, sender: string) {
-      return validatePreparedSplitSwap(prepared, sender, {
-        provider: _provider,
-        chainConfig,
-      });
+    async validateSplitSwap(_prepared: SplitSwapResult, _sender: string) {
+      throw splitDisabledError("validateSplitSwap");
     },
 
-    async checkSplitAllowance(tokenAddress, ownerAddress, requiredAmount) {
-      return checkAllowanceInternal(
-        tokenAddress,
-        ownerAddress,
-        requiredAmount,
-        requireMulticallAddress(),
-      );
+    async checkSplitAllowance() {
+      throw splitDisabledError("checkSplitAllowance");
     },
 
-    getSplitApprovalCalldata(tokenAddress, amount) {
-      return getApprovalCalldata(tokenAddress, requireMulticallAddress(), amount);
+    getSplitApprovalCalldata() {
+      throw splitDisabledError("getSplitApprovalCalldata");
     },
 
-    getSplitApprovalCalldataForAmount(tokenAddress, options) {
-      return getApprovalCalldataForAmount(
-        tokenAddress,
-        requireMulticallAddress(),
-        options,
-      );
+    getSplitApprovalCalldataForAmount() {
+      throw splitDisabledError("getSplitApprovalCalldataForAmount");
     },
 
     async swap(amountIn, tokenIn, tokenOut, toAddress, maxSteps = 3, slippageBps = 200, feeContext) {
-      validateTradeParams({ amountIn, tokenIn, tokenOut, maxSteps, slippageBps, nativeAddress: chainConfig.NATIVE_ADDRESS });
+      validateTradeParams({
+        amountIn, tokenIn, tokenOut, maxSteps, slippageBps,
+        nativeAddress: chainConfig.NATIVE_ADDRESS,
+      });
+      if (!isValidAddress(toAddress)) {
+        throw new EmpxError(
+          ERROR_CODES.INVALID_ADDRESS,
+          `toAddress is not a valid EVM address: ${String(toAddress)}`,
+          false,
+          { toAddress },
+        );
+      }
 
-      const isNativeIn = tokenIn.toLowerCase() === chainConfig.NATIVE_ADDRESS.toLowerCase();
-      const isNativeOut = tokenOut.toLowerCase() === chainConfig.NATIVE_ADDRESS.toLowerCase();
-      const isWrappedIn = tokenIn.toLowerCase() === chainConfig.WRAPPED_NATIVE.toLowerCase();
-      const isWrappedOut = tokenOut.toLowerCase() === chainConfig.WRAPPED_NATIVE.toLowerCase();
-      const feeBps = getFeeBps(feeContext, tokenIn, tokenOut);
+      const tokenInLower = tokenIn.toLowerCase();
+      const tokenOutLower = tokenOut.toLowerCase();
+      const nativeLower = chainConfig.NATIVE_ADDRESS.toLowerCase();
+      const wrappedLower = chainConfig.WRAPPED_NATIVE.toLowerCase();
+      const isNativeIn = tokenInLower === nativeLower;
+      const isNativeOut = tokenOutLower === nativeLower;
 
-      if (isNativeIn && isWrappedOut) {
+      if (isNativeIn && tokenOutLower === wrappedLower) {
         const tradeInfo = buildWrapTradeInfo(amountIn, [chainConfig.NATIVE_ADDRESS, chainConfig.WRAPPED_NATIVE]);
         const calldata = getWrapCalldata({ amountIn: tradeInfo.amountIn }, chainConfig.WRAPPED_NATIVE);
         return { tradeInfo, calldata, swapType: "WrapNative" as const };
       }
 
-      if (isWrappedIn && isNativeOut) {
+      if (tokenInLower === wrappedLower && isNativeOut) {
         const tradeInfo = buildWrapTradeInfo(amountIn, [chainConfig.WRAPPED_NATIVE, chainConfig.NATIVE_ADDRESS]);
         const calldata = getUnwrapCalldata({ amountIn: tradeInfo.amountIn }, chainConfig.WRAPPED_NATIVE);
         return { tradeInfo, calldata, swapType: "UnwrapNative" as const };
       }
 
-      const tradeInfo = await router.getTradeInfo(amountIn, tokenIn, tokenOut, maxSteps, slippageBps, feeContext);
+      const tradeInfo = await getTradeInfoValidated(amountIn, tokenIn, tokenOut, maxSteps, slippageBps, feeContext);
 
       let calldata: CalldataResult;
       let swapType: SwapResult["swapType"];
@@ -617,7 +566,7 @@ function createSingleRouter(
           ERROR_CODES.INVALID_INPUT,
           "executeSwap requires createRouter(..., signer). Use prepareSwap() or swap() for calldata-only flows.",
           false,
-          { chainId }
+          { chainId },
         );
       }
 
@@ -648,15 +597,14 @@ function createSingleRouter(
     },
 
     async estimateAffiliateEarning(
-      tokenAddress: string, rawAmountIn: string | bigint
+      tokenAddress: string, rawAmountIn: string | bigint,
     ): Promise<AffiliateEarning | null> {
       if (!affiliateConfig) return null;
 
-      const feeBps = getFeeBps();
+      const feeBps = resolveFeeBps(undefined, tokenAddress, undefined);
       const affiliateRaw = calculateAffiliateAmount(rawAmountIn, feeBps, affiliateConfig);
-
       const decimals = await getTokenDecimals(_provider, chainConfig, tokenAddress);
-      const affiliateHuman = Number(affiliateRaw) / 10 ** decimals;
+      const affiliateHuman = Number(formatUnits(affiliateRaw, decimals));
 
       return {
         affiliateAddress: affiliateConfig.address,
@@ -672,7 +620,7 @@ function createSingleRouter(
 
 export function createRouters(
   chainIds: number[],
-  config: BatchRouterConfig = {}
+  config: BatchRouterConfig = {},
 ): Record<number, EmpxRouter> {
   validateBatchRouterInput(chainIds, config);
 
@@ -684,15 +632,14 @@ export function createRouters(
       protocolFeeBps: config.protocolFeeBps,
       pairTypeFees: config.pairTypeFees,
     };
-
-    return [chainId, createSingleRouter(chainId, provider, routerConfig)] as const;
+    return [chainId, createRouter(chainId, provider, routerConfig)] as const;
   });
 
   return Object.fromEntries(entries);
 }
 
 export function getAllChainRouters(
-  config: BatchRouterConfig = {}
+  config: BatchRouterConfig = {},
 ): Record<number, EmpxRouter> {
   return createRouters(getSupportedChainIds(), config);
 }
@@ -700,13 +647,11 @@ export function getAllChainRouters(
 /**
  * Convenience wrapper for V1 compat:
  * createAffiliateRouter(chainId, integratorId, provider?)
- * Calls createRouter() with integratorId set.
  */
 export function createAffiliateRouter(
   chainId: number,
   integratorId: string,
-  provider?: ProviderInput
+  provider?: ProviderInput,
 ): EmpxRouter {
-  validateIntegratorId(integratorId);
   return createRouter(chainId, provider, { integratorId });
 }

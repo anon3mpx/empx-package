@@ -1,11 +1,12 @@
-import { getAddress, Interface } from "ethers";
-import type { Provider } from "ethers";
+import { getAddress, Interface, type Provider } from "ethers";
 import {
   batchStaticCall,
-  DEFAULT_MULTICALL3_ADDRESS,
   encodeCall,
+  resolveMulticallAddress,
   tryDecode,
+  unwrapProvider,
 } from "./multicall.js";
+import { throwIfAborted } from "./shared.js";
 import { getAaveV3Pool } from "./aaveV3Pools.js";
 import type { CandidateToken } from "./types.js";
 
@@ -15,21 +16,17 @@ const DATA_PROVIDER_IFACE = new Interface([
   "function getReserveTokensAddresses(address asset) view returns (address aTokenAddress, address stableDebtTokenAddress, address variableDebtTokenAddress)",
 ]);
 
+const RESERVES_CACHE_TTL_MS = 10 * 60_000;
+const reservesCache = new WeakMap<Provider, Map<string, { assets: string[]; expiresAt: number }>>();
+const reserveTokensCache = new WeakMap<Provider, Map<string, [string | null, string | null, string | null]>>();
+
 export interface DiscoverAaveV3UserTokensOptions {
   provider: Provider;
   chainId: number;
   walletAddress: string;
   multicallAddress?: string | null;
   signal?: AbortSignal;
-  /** Throw instead of returning [] when the configured ProtocolDataProvider
-   *  cannot be read, so callers can surface a warning. Defaults to false. */
   throwOnFailure?: boolean;
-}
-
-function throwIfAborted(signal?: AbortSignal): void {
-  if (!signal?.aborted) return;
-  if (signal.reason instanceof Error) throw signal.reason;
-  throw new Error("Operation aborted");
 }
 
 function reserveAddress(row: unknown): string | null {
@@ -50,60 +47,69 @@ function asAddress(value: unknown): string | null {
   return typeof value === "string" ? value : null;
 }
 
-/**
- * Current Aave V3 aToken / debt-token balances for a wallet, discovered
- * from ProtocolDataProvider rather than Transfer logs. Failures return []
- * unless `throwOnFailure` is set; `getWalletPositions()` sets it and reports
- * the failure as a `PROTOCOL_DISCOVERY_FAILED` warning.
- */
 export async function discoverAaveV3UserTokens(
   options: DiscoverAaveV3UserTokensOptions,
 ): Promise<CandidateToken[]> {
   const config = getAaveV3Pool(options.chainId);
   if (config === null) return [];
 
-  const multicallAddress = options.multicallAddress === undefined
-    ? DEFAULT_MULTICALL3_ADDRESS
-    : options.multicallAddress;
+  const multicallAddress = resolveMulticallAddress(options.multicallAddress);
   const walletAddress = getAddress(options.walletAddress);
   throwIfAborted(options.signal);
 
-  const [reservesResult] = await batchStaticCall(
-    options.provider,
-    [{
-      target: config.protocolDataProvider,
-      allowFailure: true,
-      callData: encodeCall(DATA_PROVIDER_IFACE, "getAllReservesTokens"),
-    }],
-    multicallAddress,
-  );
-  const reserves = tryDecode<unknown[]>(
-    DATA_PROVIDER_IFACE,
-    "getAllReservesTokens",
-    reservesResult?.returnData ?? "0x",
-    reservesResult?.success ?? false,
-  );
-  if (reserves === null) {
-    if (options.throwOnFailure) {
-      throw new Error(
-        `Aave V3 ProtocolDataProvider ${config.protocolDataProvider} getAllReservesTokens() failed`,
-      );
-    }
-    return [];
-  }
-  if (reserves.length === 0) return [];
+  const baseProvider = unwrapProvider(options.provider);
+  const providerKey = `${options.chainId}:${config.protocolDataProvider.toLowerCase()}`;
+  let pReservesCache = reservesCache.get(baseProvider);
+  const cachedReserves = pReservesCache?.get(providerKey);
+  let assets: string[];
 
-  const assets: string[] = [];
-  for (const row of reserves) {
-    const address = reserveAddress(row);
-    if (address === null) continue;
-    try {
-      assets.push(getAddress(address));
-    } catch {
-      // skip malformed reserve rows
+  if (cachedReserves && Date.now() < cachedReserves.expiresAt) {
+    assets = cachedReserves.assets;
+  } else {
+    const [reservesResult] = await batchStaticCall(
+      options.provider,
+      [{
+        target: config.protocolDataProvider,
+        allowFailure: true,
+        callData: encodeCall(DATA_PROVIDER_IFACE, "getAllReservesTokens"),
+      }],
+      multicallAddress,
+      { signal: options.signal },
+    );
+    const reserves = tryDecode<unknown[]>(
+      DATA_PROVIDER_IFACE,
+      "getAllReservesTokens",
+      reservesResult?.returnData ?? "0x",
+      reservesResult?.success ?? false,
+    );
+    if (reserves === null) {
+      if (options.throwOnFailure) {
+        throw new Error(
+          `Aave V3 ProtocolDataProvider ${config.protocolDataProvider} getAllReservesTokens() failed`,
+        );
+      }
+      return [];
     }
+    if (reserves.length === 0) return [];
+
+    assets = [];
+    for (const row of reserves) {
+      const address = reserveAddress(row);
+      if (address === null) continue;
+      try {
+        assets.push(getAddress(address));
+      } catch {
+        // skip malformed reserve rows
+      }
+    }
+    if (assets.length === 0) return [];
+
+    if (!pReservesCache) {
+      pReservesCache = new Map();
+      reservesCache.set(baseProvider, pReservesCache);
+    }
+    pReservesCache.set(providerKey, { assets, expiresAt: Date.now() + RESERVES_CACHE_TTL_MS });
   }
-  if (assets.length === 0) return [];
 
   const userCalls = assets.map((asset) => ({
     target: config.protocolDataProvider,
@@ -111,7 +117,12 @@ export async function discoverAaveV3UserTokens(
     callData: encodeCall(DATA_PROVIDER_IFACE, "getUserReserveData", [asset, walletAddress]),
   }));
   throwIfAborted(options.signal);
-  const userResults = await batchStaticCall(options.provider, userCalls, multicallAddress);
+  const userResults = await batchStaticCall(
+    options.provider,
+    userCalls,
+    multicallAddress,
+    { signal: options.signal },
+  );
 
   const active: Array<{
     asset: string;
@@ -135,13 +146,43 @@ export async function discoverAaveV3UserTokens(
   }
   if (active.length === 0) return [];
 
-  const tokenCalls = active.map((entry) => ({
-    target: config.protocolDataProvider,
-    allowFailure: true,
-    callData: encodeCall(DATA_PROVIDER_IFACE, "getReserveTokensAddresses", [entry.asset]),
-  }));
-  throwIfAborted(options.signal);
-  const tokenResults = await batchStaticCall(options.provider, tokenCalls, multicallAddress);
+  let pTokensCache = reserveTokensCache.get(baseProvider);
+  if (!pTokensCache) {
+    pTokensCache = new Map();
+    reserveTokensCache.set(baseProvider, pTokensCache);
+  }
+
+  const uncachedActive = active.filter(
+    (entry) => !pTokensCache!.has(`${providerKey}:${entry.asset.toLowerCase()}`),
+  );
+  if (uncachedActive.length > 0) {
+    throwIfAborted(options.signal);
+    const tokenResults = await batchStaticCall(
+      options.provider,
+      uncachedActive.map((entry) => ({
+        target: config.protocolDataProvider,
+        allowFailure: true,
+        callData: encodeCall(DATA_PROVIDER_IFACE, "getReserveTokensAddresses", [entry.asset]),
+      })),
+      multicallAddress,
+      { signal: options.signal },
+    );
+    for (let i = 0; i < uncachedActive.length; i++) {
+      const decoded = tryDecode<unknown[]>(
+        DATA_PROVIDER_IFACE,
+        "getReserveTokensAddresses",
+        tokenResults[i]?.returnData ?? "0x",
+        tokenResults[i]?.success ?? false,
+      );
+      if (decoded !== null) {
+        pTokensCache.set(`${providerKey}:${uncachedActive[i].asset.toLowerCase()}`, [
+          asAddress(decoded[0]),
+          asAddress(decoded[1]),
+          asAddress(decoded[2]),
+        ]);
+      }
+    }
+  }
 
   const candidates: CandidateToken[] = [];
   const seen = new Set<string>();
@@ -158,17 +199,12 @@ export async function discoverAaveV3UserTokens(
     }
   }
 
-  for (let index = 0; index < active.length; index++) {
-    const decoded = tryDecode<unknown[]>(
-      DATA_PROVIDER_IFACE,
-      "getReserveTokensAddresses",
-      tokenResults[index]?.returnData ?? "0x",
-      tokenResults[index]?.success ?? false,
-    );
-    if (decoded === null) continue;
-    push(asAddress(decoded[0]), active[index].aTokenBalance);
-    push(asAddress(decoded[1]), active[index].stableDebt);
-    push(asAddress(decoded[2]), active[index].variableDebt);
+  for (const entry of active) {
+    const tokens = pTokensCache.get(`${providerKey}:${entry.asset.toLowerCase()}`);
+    if (!tokens) continue;
+    push(tokens[0], entry.aTokenBalance);
+    push(tokens[1], entry.stableDebt);
+    push(tokens[2], entry.variableDebt);
   }
   return candidates;
 }

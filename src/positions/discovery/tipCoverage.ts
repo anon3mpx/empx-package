@@ -1,5 +1,6 @@
 import type { Provider } from "ethers";
 import { RpcTransferDiscoverySource } from "./rpcTransferSource.js";
+import { errorMessage } from "../shared.js";
 import type {
   DiscoveryWarning,
   WalletNftDiscoveryRequest,
@@ -10,15 +11,14 @@ import type {
   WalletTokenDiscoverySource,
 } from "./types.js";
 
-/** Largest unfinalized gap bridged over RPC. SQD finality trails the tip by
- *  ~15 minutes (~4k blocks on Arbitrum), so this leaves ample headroom while
- *  never turning into the deep RPC history scan the SQD path avoids. */
 export const DEFAULT_MAX_TIP_BLOCKS = 20_000;
 
 export interface RpcTipCoverageOptions {
   provider: Provider;
   maxTipBlocks?: number;
   chunkSize?: number;
+  /** @internal Skip redundant getNetwork() when caller already verified provider chain. */
+  skipChainValidation?: boolean;
 }
 
 type DiscoverySource = WalletTokenDiscoverySource & Partial<WalletNftDiscoverySource>;
@@ -30,17 +30,6 @@ interface CoverageResult {
   tipScannedThroughBlock?: number;
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-/**
- * Wraps a finalized-only source (SQD) so results also include transfers in
- * the blocks between its finalized head and the RPC tip, read with a bounded
- * `eth_getLogs`. Tip results are reported through `tipScannedThroughBlock`
- * and never extend `indexedThroughBlock`, so persisted watermarks stay
- * reorg-safe.
- */
 export function withRpcTipCoverage<S extends DiscoverySource>(
   inner: S,
   options: RpcTipCoverageOptions,
@@ -56,6 +45,7 @@ export function withRpcTipCoverage<S extends DiscoverySource>(
     lookbackBlocks: Math.max(1, maxTipBlocks),
     chunkSize: options.chunkSize ?? 5_000,
     minChunkSize: Math.min(100, options.chunkSize ?? 5_000),
+    skipChainValidation: options.skipChainValidation,
   });
 
   async function cover<R extends CoverageResult, T>(

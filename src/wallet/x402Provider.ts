@@ -34,6 +34,7 @@ import {
   Network,
   getAddress,
   hexlify,
+  isAddress,
   randomBytes,
   toUtf8String,
   type FetchGetUrlFunc,
@@ -248,6 +249,14 @@ export function createX402GetUrlFunc(
 ): FetchGetUrlFunc {
   const maxPay = opts.maxPaymentPerCallRaw ?? 10_000n;
   const paymentChainIds = opts.paymentChainIds ?? [8453];
+  let cachedPayerAddress: Promise<string> | undefined;
+  const getPayerAddress = () => {
+    if (!cachedPayerAddress) {
+      cachedPayerAddress = opts.paymentSigner.getAddress().then(getAddress);
+      cachedPayerAddress.catch(() => { cachedPayerAddress = undefined; });
+    }
+    return cachedPayerAddress;
+  };
 
   return async (req, signal) => {
     const first = await baseGetUrl(req, signal);
@@ -269,7 +278,7 @@ export function createX402GetUrlFunc(
       );
     }
 
-    const payload = await createPaymentPayload(required, option, opts.paymentSigner);
+    const payload = await createPaymentPayload(required, option, opts.paymentSigner, getPayerAddress);
 
     const retry = req.clone();
     retry.setHeader(
@@ -287,17 +296,21 @@ export function createX402GetUrlFunc(
     }
 
     if (paid.statusCode >= 200 && paid.statusCode < 300) {
-      opts.onPayment?.({
-        endpoint: opts.endpoint,
-        x402Version: required.x402Version,
-        network: option.requirements.network,
-        paymentChainId: option.chainId,
-        asset: option.requirements.asset,
-        amount: option.amount,
-        payTo: option.requirements.payTo,
-        payer: payload.payload.authorization.from,
-        settlement,
-      });
+      try {
+        opts.onPayment?.({
+          endpoint: opts.endpoint,
+          x402Version: required.x402Version,
+          network: option.requirements.network,
+          paymentChainId: option.chainId,
+          asset: option.requirements.asset,
+          amount: option.amount,
+          payTo: option.requirements.payTo,
+          payer: payload.payload.authorization.from,
+          settlement,
+        });
+      } catch {
+        // Never discard an already-settled paid RPC response due to a user hook error.
+      }
     }
 
     return paid;
@@ -382,6 +395,7 @@ export function selectPaymentRequirements(
     const chainId = evmChainIdOf(String(requirements.network));
     if (chainId == null || !paymentChainIds.includes(chainId)) continue;
     if (!isEip3009Option(requirements)) continue;
+    if (!isAddress(requirements.payTo) || !isAddress(requirements.asset)) continue;
     const amount = required.x402Version === 1 ? requirements.maxAmountRequired : requirements.amount;
     if (typeof amount !== "string" || !/^\d+$/.test(amount)) continue;
     candidates.push({ requirements, chainId, amount, value: BigInt(amount) });
@@ -437,20 +451,30 @@ const TRANSFER_WITH_AUTHORIZATION_TYPES = {
   ],
 };
 
+const MAX_AUTH_TIMEOUT_SECONDS = 3_600;
+const DEFAULT_AUTH_TIMEOUT_SECONDS = 300;
+
 async function createPaymentPayload(
   required: PaymentRequired,
   option: SelectedOption,
   signer: Signer,
+  getPayerAddress: () => Promise<string>,
 ): Promise<PaymentPayload> {
   const req = option.requirements;
   const now = Math.floor(Date.now() / 1000);
+  const rawTimeout = req.maxTimeoutSeconds;
+  const timeoutSeconds =
+    typeof rawTimeout === "number" && Number.isFinite(rawTimeout) && rawTimeout > 0
+      ? Math.min(Math.floor(rawTimeout), MAX_AUTH_TIMEOUT_SECONDS)
+      : DEFAULT_AUTH_TIMEOUT_SECONDS;
+
   const authorization: ExactEvmAuthorization = {
-    from: getAddress(await signer.getAddress()),
+    from: await getPayerAddress(),
     to: getAddress(req.payTo),
     value: option.amount,
     // Same clock-skew allowance as the x402 reference client.
     validAfter: String(now - 600),
-    validBefore: String(now + req.maxTimeoutSeconds),
+    validBefore: String(now + timeoutSeconds),
     nonce: hexlify(randomBytes(32)),
   };
 
@@ -525,7 +549,13 @@ function safeBase64Decode(input: string): string | null {
 
 function base64Encode(input: string): string {
   if (typeof Buffer !== "undefined") return Buffer.from(input, "utf8").toString("base64");
-  return btoa(String.fromCharCode(...new TextEncoder().encode(input)));
+  const bytes = new TextEncoder().encode(input);
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
 }
 
 function base64Decode(input: string): string {

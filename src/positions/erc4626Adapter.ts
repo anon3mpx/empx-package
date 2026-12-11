@@ -1,102 +1,82 @@
 // ─── ERC-4626 vault adapter ─────────────────────────────────────────────────────
-// Auto-detects + values ANY conformant ERC-4626 tokenized vault (Morpho
-// MetaMorpho, Euler, and most yield vaults). Zero protocol-specific valuation
-// code — this is a real EIP with a strict interface, so any candidate ERC-20
-// that answers `asset()` is treated as a vault share. Known Morpho vault
-// share tokens are seeded in `erc4626Vaults.ts` so `getWalletPositions()` can
-// probe them even when Transfer history never saw the mint.
-//
-// Detection: call `asset()`. Non-4626 tokens don't implement it and the call
-// reverts/fails to decode — we simply skip them (no false-positive risk: a
-// misidentified token would fail the follow-up `convertToAssets` call too).
-// Valuation: `convertToAssets(balance)` converts shares → underlying units
-// directly (accounts for accrued yield baked into the exchange rate).
-
-import { Interface } from "ethers";
-import type { Provider } from "ethers";
-import { batchStaticCall, encodeCall, tryDecode, DEFAULT_MULTICALL3_ADDRESS } from "./multicall.js";
-import type { CandidateToken, FungiblePosition, UnderlyingAmount } from "./types.js";
+import { Interface, type Provider } from "ethers";
+import { batchStaticCall, encodeCall, resolveMulticallAddress, tryDecode } from "./multicall.js";
+import { ERC20_IFACE, fetchTokenMetadata, toHumanAmount, toUnderlyingAmount } from "./shared.js";
+import type { CandidateToken, FungiblePosition } from "./types.js";
 
 const VAULT_IFACE = new Interface([
   "function asset() view returns (address)",
   "function convertToAssets(uint256 shares) view returns (uint256 assets)",
-  "function symbol() view returns (string)",
-  "function decimals() view returns (uint8)",
 ]);
-const ERC20_IFACE = new Interface([
-  "function symbol() view returns (string)",
-  "function decimals() view returns (uint8)",
-]);
+const ASSET_DATA = encodeCall(VAULT_IFACE, "asset");
+const SYMBOL_DATA = encodeCall(ERC20_IFACE, "symbol");
+const DECIMALS_DATA = encodeCall(ERC20_IFACE, "decimals");
 
 export interface DetectErc4626Options {
   provider: Provider;
   chainId: number;
   candidates: CandidateToken[];
   multicallAddress?: string | null;
+  signal?: AbortSignal;
 }
 
 export async function detectErc4626Positions(
   opts: DetectErc4626Options,
 ): Promise<FungiblePosition[]> {
-  const { provider, chainId, candidates } = opts;
-  const multicallAddress = opts.multicallAddress ?? DEFAULT_MULTICALL3_ADDRESS;
+  const { provider, chainId, candidates, signal } = opts;
+  const multicallAddress = resolveMulticallAddress(opts.multicallAddress);
   if (candidates.length === 0) return [];
 
-  // Step 1: probe `asset()` on every candidate.
-  const assetCalls = candidates.map((c) => ({
-    target: c.address,
-    allowFailure: true,
-    callData: encodeCall(VAULT_IFACE, "asset"),
-  }));
-  const assetResults = await batchStaticCall(provider, assetCalls, multicallAddress);
+  const assetResults = await batchStaticCall(
+    provider,
+    candidates.map((c) => ({ target: c.address, allowFailure: true, callData: ASSET_DATA })),
+    multicallAddress,
+    { signal },
+  );
 
-  const vaultCandidates = candidates
-    .map((c, i) => ({
-      candidate: c,
-      assetAddress: tryDecode<string>(VAULT_IFACE, "asset", assetResults[i].returnData, assetResults[i].success),
-    }))
-    .filter((c): c is { candidate: CandidateToken; assetAddress: string } => c.assetAddress !== null);
-
+  const vaultCandidates: Array<{ candidate: CandidateToken; assetAddress: string }> = [];
+  for (let i = 0; i < candidates.length; i++) {
+    const assetAddress = tryDecode<string>(
+      VAULT_IFACE, "asset", assetResults[i].returnData, assetResults[i].success,
+    );
+    if (assetAddress !== null) vaultCandidates.push({ candidate: candidates[i], assetAddress });
+  }
   if (vaultCandidates.length === 0) return [];
 
-  // Step 2: for confirmed vault candidates, fetch convertToAssets + display
-  // metadata (vault symbol/decimals, underlying symbol/decimals) in one batch.
-  const calls = vaultCandidates.flatMap((v) => [
+  const vaultCalls = vaultCandidates.flatMap((v) => [
     { target: v.candidate.address, allowFailure: true, callData: encodeCall(VAULT_IFACE, "convertToAssets", [v.candidate.balanceRaw]) },
-    { target: v.candidate.address, allowFailure: true, callData: encodeCall(VAULT_IFACE, "symbol") },
-    { target: v.candidate.address, allowFailure: true, callData: encodeCall(VAULT_IFACE, "decimals") },
-    { target: v.assetAddress, allowFailure: true, callData: encodeCall(ERC20_IFACE, "symbol") },
-    { target: v.assetAddress, allowFailure: true, callData: encodeCall(ERC20_IFACE, "decimals") },
+    { target: v.candidate.address, allowFailure: true, callData: SYMBOL_DATA },
+    { target: v.candidate.address, allowFailure: true, callData: DECIMALS_DATA },
   ]);
-  const results = await batchStaticCall(provider, calls, multicallAddress);
+
+  const [vaultResults, underlyingMeta] = await Promise.all([
+    batchStaticCall(provider, vaultCalls, multicallAddress, { signal }),
+    fetchTokenMetadata(
+      provider,
+      chainId,
+      vaultCandidates.map((v) => v.assetAddress),
+      multicallAddress,
+      signal,
+    ),
+  ]);
 
   const positions: FungiblePosition[] = [];
   for (let i = 0; i < vaultCandidates.length; i++) {
     const { candidate, assetAddress } = vaultCandidates[i];
-    const base = i * 5;
-    const assetsRaw = tryDecode<bigint>(VAULT_IFACE, "convertToAssets", results[base].returnData, results[base].success);
-    const vaultSymbol = tryDecode<string>(VAULT_IFACE, "symbol", results[base + 1].returnData, results[base + 1].success);
-    const vaultDecimalsRaw = tryDecode<bigint>(VAULT_IFACE, "decimals", results[base + 2].returnData, results[base + 2].success);
-    const underlyingSymbol = tryDecode<string>(ERC20_IFACE, "symbol", results[base + 3].returnData, results[base + 3].success);
-    const underlyingDecimals = tryDecode<bigint>(ERC20_IFACE, "decimals", results[base + 4].returnData, results[base + 4].success);
+    const base = i * 3;
+    const assetsRaw = tryDecode<bigint>(
+      VAULT_IFACE, "convertToAssets", vaultResults[base].returnData, vaultResults[base].success,
+    );
+    const vaultSymbol = tryDecode<string>(
+      ERC20_IFACE, "symbol", vaultResults[base + 1].returnData, vaultResults[base + 1].success,
+    );
+    const vaultDecimalsRaw = tryDecode<bigint>(
+      ERC20_IFACE, "decimals", vaultResults[base + 2].returnData, vaultResults[base + 2].success,
+    );
+    const uMeta = underlyingMeta.get(assetAddress.toLowerCase());
+    if (assetsRaw === null || !uMeta || uMeta.decimals === null) continue;
 
-    if (assetsRaw === null || underlyingDecimals === null) continue; // not a real 4626 vault after all
-
-    const decimals = Number(underlyingDecimals);
-    const underlying: UnderlyingAmount[] = [{
-      tokenAddress: assetAddress,
-      symbol: underlyingSymbol ?? "?",
-      decimals,
-      amountRaw: assetsRaw,
-      amount: Number(assetsRaw) / 10 ** decimals,
-    }];
-
-    // Vault SHARE decimals are NOT guaranteed to match the underlying's
-    // (e.g. an 18-decimal share wrapping 6-decimal USDC is common — Morpho
-    // MetaMorpho vaults do exactly this). Using the underlying's decimals
-    // here would silently misdisplay the raw share balance by orders of
-    // magnitude; valuation is unaffected (convertToAssets already returns
-    // underlying units), only this display field depends on it.
+    const decimals = uMeta.decimals;
     const vaultDecimals = vaultDecimalsRaw !== null ? Number(vaultDecimalsRaw) : decimals;
     positions.push({
       type: "fungible",
@@ -106,8 +86,8 @@ export async function detectErc4626Positions(
       positionTokenSymbol: vaultSymbol ?? "?",
       positionTokenDecimals: vaultDecimals,
       balanceRaw: candidate.balanceRaw,
-      balance: Number(candidate.balanceRaw) / 10 ** vaultDecimals,
-      underlying,
+      balance: toHumanAmount(candidate.balanceRaw, vaultDecimals),
+      underlying: [toUnderlyingAmount(assetAddress, uMeta.symbol, decimals, assetsRaw)],
     });
   }
 

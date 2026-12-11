@@ -3,10 +3,11 @@
 // Requires RPC: process.env.RPC_URL or default Arbitrum
 // Usage: npx tsx src/tests/affiliate.test.ts
 
+import { Interface, type InterfaceAbi } from "ethers";
 import {
   createRouter, createAffiliateRouter, CHAIN_IDS,
   EmpxError, ERROR_CODES,
-  buildFeeBreakdown, buildSplitAggregateTradeInfo,
+  buildFeeBreakdown, ETH_ROUTER_ABI, ETH_INTEGRATOR_ROUTER_ABI,
 } from "../index.js";
 
 const RPC_URL = process.env.RPC_URL || "https://arb1.arbitrum.io/rpc";
@@ -59,10 +60,12 @@ async function main() {
   const onchainTradeInfo = await onchain.getTradeInfo(AMOUNT, TOKENS.USDC, TOKENS.USDT, 3, 100);
   assert(onchainTradeInfo.integratorId === INTEGRATOR_ID, "TradeInfo has integratorId");
 
-  // Build swap calldata — should use integrator ABI with _integratorId param
+  // Build swap calldata — decode under integrator ABI to verify _integratorId is encoded
+  const integratorIface = new Interface(ETH_INTEGRATOR_ROUTER_ABI as InterfaceAbi);
+  const standardIface = new Interface(ETH_ROUTER_ABI as InterfaceAbi);
   const onchainCalldata = onchain.getSwapCalldata(onchainTradeInfo, RECIPIENT);
-  assert(!!onchainCalldata.data, "On-chain calldata has data");
-  assert(onchainCalldata.data.length > 100, "Calldata is non-trivial");
+  const decodedOnchain = integratorIface.decodeFunctionData("swapNoSplit", onchainCalldata.data);
+  assert(decodedOnchain[3] === INTEGRATOR_ID, "On-chain calldata encodes exact _integratorId");
 
   console.log(`  TradeInfo: amountOut=${onchainTradeInfo.amountOut}, integratorId present`);
   console.log(`  Calldata length: ${onchainCalldata.data.length} chars`);
@@ -81,9 +84,10 @@ async function main() {
   assert(offchainTradeInfo.affiliateFee !== "0", "affiliateFee is non-zero");
   assert(offchainTradeInfo.totalFeeBps === offchainTradeInfo.fee, "totalFeeBps == protocol fee");
 
-  // Off-chain calldata should NOT have integratorId — just standard router
+  // Off-chain calldata should decode under standard ABI (3 args, no _integratorId)
   const offchainCalldata = offchain.getSwapCalldata(offchainTradeInfo, RECIPIENT);
-  assert(!!offchainCalldata.data, "Off-chain calldata has data");
+  const decodedOffchain = standardIface.decodeFunctionData("swapNoSplit", offchainCalldata.data);
+  assert(decodedOffchain.length === 3, "Off-chain calldata omits _integratorId");
 
   // Estimate affiliate earning
   const earning = await offchain.estimateAffiliateEarning(TOKENS.USDC, AMOUNT);
@@ -111,9 +115,10 @@ async function main() {
   assert(dualTradeInfo.integratorId === INTEGRATOR_ID, "Dual TradeInfo has integratorId");
   assert(dualTradeInfo.affiliateFee !== "0", "Dual TradeInfo has non-zero affiliateFee");
 
-  // Calldata should have BOTH: integrator ABI with _integratorId AND fee
+  // Calldata should encode _integratorId under integrator ABI
   const dualCalldata = dual.getSwapCalldata(dualTradeInfo, RECIPIENT);
-  assert(!!dualCalldata.data, "Dual calldata has data");
+  const decodedDual = integratorIface.decodeFunctionData("swapNoSplit", dualCalldata.data);
+  assert(decodedDual[3] === INTEGRATOR_ID, "Dual calldata encodes _integratorId");
 
   const dualEarning = await dual.estimateAffiliateEarning(TOKENS.USDC, AMOUNT);
   assert(dualEarning !== null, "Dual router has affiliate earning");

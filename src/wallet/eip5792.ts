@@ -54,7 +54,22 @@ function isSupportedCapability(value: unknown): boolean {
   if (value === true) return true;
   const obj = asRecord(value);
   if (!obj) return false;
-  return obj.supported === true || obj.status === "supported";
+  return obj.supported === true || obj.status === "supported" || obj.status === "ready";
+}
+
+function findChainCapabilities(
+  root: Record<string, unknown>,
+  chainIdHex: string,
+): Record<string, unknown> | null {
+  const direct = asRecord(root[chainIdHex]);
+  if (direct) return direct;
+  const target = chainIdHex.toLowerCase();
+  const lowerDirect = asRecord(root[target]);
+  if (lowerDirect) return lowerDirect;
+  for (const [key, val] of Object.entries(root)) {
+    if (key.toLowerCase() === target) return asRecord(val);
+  }
+  return null;
 }
 
 export function parseWalletCapabilities(
@@ -62,17 +77,17 @@ export function parseWalletCapabilities(
   chainIdHex?: string,
 ): WalletCapabilitiesSummary {
   const root = asRecord(capabilities);
-  const normalizedChainId = chainIdHex?.toLowerCase();
-  const chainCapabilities = root && normalizedChainId
-    ? asRecord(root[chainIdHex!]) ?? asRecord(root[normalizedChainId])
+  const chainCapabilities = root && chainIdHex
+    ? findChainCapabilities(root, chainIdHex)
     : root;
 
   const canBatch = Boolean(
     chainCapabilities && (
-      isSupportedCapability(chainCapabilities.atomicBatch)
+      isSupportedCapability(chainCapabilities.atomic)
+      || isSupportedCapability(chainCapabilities.atomicBatch)
       || isSupportedCapability(chainCapabilities.wallet_sendCalls)
       || isSupportedCapability(chainCapabilities.sendCalls)
-    )
+    ),
   );
 
   return {

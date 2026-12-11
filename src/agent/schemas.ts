@@ -10,7 +10,7 @@
 //   - agentHints  → extra guidance for AI agents specifically
 
 import type { ToolSchema } from "../types.js";
-import { CHAIN_IDS } from "../chains/index.js";
+import { CHAIN_IDS } from "../chains/ids.js";
 
 // ─── Reusable schema fragments ─────────────────────────────────────────────────
 
@@ -86,6 +86,47 @@ const providerMapSchema = {
     "Map of chainId string to provider input. Keys must be included in the requested chainIds.",
 };
 
+const affiliateSchema = {
+  type: "object",
+  properties: {
+    address: addressSchema,
+    feeBps: { type: "integer", minimum: 1, maximum: 9000 },
+  },
+  description: "Optional off-chain affiliate config applied to every router in the batch.",
+};
+
+const integratorIdSchema = {
+  type: "string",
+  pattern: "^0x[0-9a-fA-F]{64}$",
+  description: "Optional bytes32 integrator ID applied to every router.",
+};
+
+const routerMapOutputSchema = {
+  type: "object",
+  additionalProperties: {
+    type: "object",
+    properties: {
+      chain: { type: "object" },
+      integratorId: { type: "string" },
+    },
+  },
+  description: "Map of chainId to router instance.",
+};
+
+const swapInputSchema = {
+  type: "object",
+  required: ["chainId", "amountIn", "tokenIn", "tokenOut", "toAddress"],
+  properties: {
+    chainId: chainIdSchema,
+    amountIn: rawAmountSchema,
+    tokenIn: addressSchema,
+    tokenOut: addressSchema,
+    toAddress: { ...addressSchema, description: "Recipient wallet address for output tokens." },
+    maxSteps: maxStepsSchema,
+    slippageBps: slippageBpsSchema,
+  },
+};
+
 // ─── Tool Schemas ─────────────────────────────────────────────────────────────
 
 export const TOOL_SCHEMAS: Record<string, ToolSchema & { agentHints?: string }> = {
@@ -128,32 +169,11 @@ export const TOOL_SCHEMAS: Record<string, ToolSchema & { agentHints?: string }> 
         chainIds: chainIdsSchema,
         providers: providerMapSchema,
         defaultProvider: providerInputSchema,
-        integratorId: {
-          type: "string",
-          pattern: "^0x[0-9a-fA-F]{64}$",
-          description: "Optional bytes32 integrator ID applied to every router in the batch.",
-        },
-        affiliate: {
-          type: "object",
-          properties: {
-            address: addressSchema,
-            feeBps: { type: "integer", minimum: 0, maximum: 10000 },
-          },
-          description: "Optional off-chain affiliate config applied to every router in the batch.",
-        },
+        integratorId: integratorIdSchema,
+        affiliate: affiliateSchema,
       },
     },
-    outputSchema: {
-      type: "object",
-      additionalProperties: {
-        type: "object",
-        properties: {
-          chain: { type: "object" },
-          integratorId: { type: "string" },
-        },
-      },
-      description: "Map of chainId to router instance.",
-    },
+    outputSchema: routerMapOutputSchema,
     agentHints:
       "Call getSupportedChains first if you do not know the chain IDs. " +
       "Do not pass the same RPC URL to multiple chains unless the endpoint explicitly supports multiple networks.",
@@ -169,32 +189,11 @@ export const TOOL_SCHEMAS: Record<string, ToolSchema & { agentHints?: string }> 
       properties: {
         providers: providerMapSchema,
         defaultProvider: providerInputSchema,
-        integratorId: {
-          type: "string",
-          pattern: "^0x[0-9a-fA-F]{64}$",
-          description: "Optional bytes32 integrator ID applied to every router.",
-        },
-        affiliate: {
-          type: "object",
-          properties: {
-            address: addressSchema,
-            feeBps: { type: "integer", minimum: 0, maximum: 10000 },
-          },
-          description: "Optional off-chain affiliate config applied to every router.",
-        },
+        integratorId: integratorIdSchema,
+        affiliate: affiliateSchema,
       },
     },
-    outputSchema: {
-      type: "object",
-      additionalProperties: {
-        type: "object",
-        properties: {
-          chain: { type: "object" },
-          integratorId: { type: "string" },
-        },
-      },
-      description: "Map of every supported chainId to router instance.",
-    },
+    outputSchema: routerMapOutputSchema,
     agentHints:
       "Use this only when the workflow genuinely needs every supported chain. " +
       "For a known subset, use createRouters with explicit chainIds.",
@@ -326,7 +325,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchema & { agentHints?: string }> 
     description:
       "Finds the optimal on-chain swap route and returns a tradeInfo object with slippage applied. " +
       "This is step 1 of every manual swap flow — always call this before getSwapCalldata or prepareSwap(). " +
-      "The tradeInfo has a 30-second TTL (validUntil field) — reject and re-fetch if expired.",
+      "The tradeInfo has a 60-second TTL (validUntil field) — reject and re-fetch if expired.",
     inputSchema: {
       type: "object",
       required: ["chainId", "amountIn", "tokenIn", "tokenOut"],
@@ -366,19 +365,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchema & { agentHints?: string }> 
       "Returns { tradeInfo, calldata: { to, data, value }, swapType }. " +
       "This does not broadcast a transaction; prefer prepareSwap for new integrations. " +
       "For ERC-20 input, call checkAllowance first and send approval if needed.",
-    inputSchema: {
-      type: "object",
-      required: ["chainId", "amountIn", "tokenIn", "tokenOut", "toAddress"],
-      properties: {
-        chainId: chainIdSchema,
-        amountIn: rawAmountSchema,
-        tokenIn: addressSchema,
-        tokenOut: addressSchema,
-        toAddress: { ...addressSchema, description: "Recipient wallet address for output tokens." },
-        maxSteps: maxStepsSchema,
-        slippageBps: slippageBpsSchema,
-      },
-    },
+    inputSchema: swapInputSchema,
     agentHints:
       "Prefer prepareSwap for new integrations; swap remains for backwards compatibility. " +
       "The swapType in the response tells you what kind of swap was performed. " +
@@ -391,19 +378,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchema & { agentHints?: string }> 
       "Prepares a swap without broadcasting a transaction. " +
       "Finds the route, applies slippage, and returns { tradeInfo, calldata: { to, data, value }, swapType }. " +
       "Return the calldata to the caller, wallet, or signer for approval and execution.",
-    inputSchema: {
-      type: "object",
-      required: ["chainId", "amountIn", "tokenIn", "tokenOut", "toAddress"],
-      properties: {
-        chainId: chainIdSchema,
-        amountIn: rawAmountSchema,
-        tokenIn: addressSchema,
-        tokenOut: addressSchema,
-        toAddress: { ...addressSchema, description: "Recipient wallet address for output tokens." },
-        maxSteps: maxStepsSchema,
-        slippageBps: slippageBpsSchema,
-      },
-    },
+    inputSchema: swapInputSchema,
     agentHints:
       "Use prepareSwap for calldata-only agent workflows. " +
       "For ERC-20 input, check allowance first and prefer exact approval calldata for the amount being swapped.",
@@ -415,19 +390,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchema & { agentHints?: string }> 
       "Executes a swap with a router that was created from an intentionally authorized signer. " +
       "This broadcasts the prepared transaction and waits for the receipt. " +
       "Do not use this in read-only or user-custody flows; use prepareSwap instead.",
-    inputSchema: {
-      type: "object",
-      required: ["chainId", "amountIn", "tokenIn", "tokenOut", "toAddress"],
-      properties: {
-        chainId: chainIdSchema,
-        amountIn: rawAmountSchema,
-        tokenIn: addressSchema,
-        tokenOut: addressSchema,
-        toAddress: { ...addressSchema, description: "Recipient wallet address for output tokens." },
-        maxSteps: maxStepsSchema,
-        slippageBps: slippageBpsSchema,
-      },
-    },
+    inputSchema: swapInputSchema,
     outputSchema: {
       type: "object",
       properties: {
@@ -525,8 +488,7 @@ export const TOOL_SCHEMAS: Record<string, ToolSchema & { agentHints?: string }> 
       },
     },
     outputSchema: {
-      type: "object",
-      nullable: true,
+      type: ["object", "null"],
       properties: {
         affiliateAddress: { type: "string" },
         affiliateAmountRaw: { type: "string" },

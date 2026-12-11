@@ -1,5 +1,3 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
 import { discoveryStateKey, type WalletDiscoveryStore } from "./store.js";
 import { normalizeDiscoveryState } from "./state.js";
 import type { WalletDiscoveryState } from "./types.js";
@@ -13,8 +11,12 @@ function emptyFile(): FileShape {
   return { version: 1, entries: {} };
 }
 
-/** Node-only JSON file store. Concurrent get/set calls are serialized so
- *  `getWalletPositionsAcrossChains()` cannot clobber sibling chain keys. */
+let tempCounter = 0;
+
+/** Node-only JSON file store. Uses lazy `node:fs/promises` + `node:path`
+ *  imports so importing `empx-swap-sdk/positions/sqd` stays browser-safe.
+ *  Concurrent get/set calls are serialized so `getWalletPositionsAcrossChains()`
+ *  cannot clobber sibling chain keys. */
 export function createJsonFileDiscoveryStore(filePath: string): WalletDiscoveryStore {
   let queue = Promise.resolve();
   function enqueue<T>(work: () => Promise<T>): Promise<T> {
@@ -24,6 +26,7 @@ export function createJsonFileDiscoveryStore(filePath: string): WalletDiscoveryS
   }
 
   async function readStore(): Promise<FileShape> {
+    const { readFile } = await import("node:fs/promises");
     try {
       const parsed = JSON.parse(await readFile(filePath, "utf8")) as Partial<FileShape>;
       if (parsed.version !== 1 || typeof parsed.entries !== "object" || parsed.entries === null) {
@@ -37,8 +40,13 @@ export function createJsonFileDiscoveryStore(filePath: string): WalletDiscoveryS
   }
 
   async function writeStore(store: FileShape): Promise<void> {
+    const [{ mkdir, rename, writeFile }, { dirname, join }] = await Promise.all([
+      import("node:fs/promises"),
+      import("node:path"),
+    ]);
     await mkdir(dirname(filePath), { recursive: true });
-    const tempPath = join(dirname(filePath), `.${Date.now()}-${process.pid}.tmp`);
+    const suffix = `${Date.now()}-${process.pid}-${++tempCounter}-${Math.random().toString(36).slice(2, 8)}`;
+    const tempPath = join(dirname(filePath), `.${suffix}.tmp`);
     await writeFile(tempPath, `${JSON.stringify(store, null, 2)}\n`, "utf8");
     await rename(tempPath, filePath);
   }

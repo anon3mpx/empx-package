@@ -1,17 +1,18 @@
-import { getAddress, Interface } from "ethers";
-import type { Provider } from "ethers";
+import { getAddress, type Provider } from "ethers";
 import {
   batchStaticCall,
-  DEFAULT_MULTICALL3_ADDRESS,
   encodeCall,
+  resolveMulticallAddress,
   tryDecode,
 } from "../multicall.js";
+import {
+  ERC20_IFACE,
+  assertPositiveInteger,
+  throwIfAborted,
+  uniqueChecksumAddresses,
+} from "../shared.js";
 import type { CandidateToken } from "../types.js";
 import type { DiscoveryWarning } from "./types.js";
-
-const ERC20_IFACE = new Interface([
-  "function balanceOf(address) view returns (uint256)",
-]);
 
 export interface ResolveCandidateBalancesOptions {
   provider: Provider;
@@ -26,31 +27,8 @@ export interface ResolveCandidateBalancesOptions {
 
 export interface ResolveCandidateBalancesResult {
   candidates: CandidateToken[];
-  /** Addresses whose current balance was read successfully as zero. */
   zeroBalanceAddresses: string[];
   warnings: DiscoveryWarning[];
-}
-
-function assertPositiveInteger(value: number, label: string): void {
-  if (!Number.isSafeInteger(value) || value < 1) {
-    throw new RangeError(`${label} must be a positive integer`);
-  }
-}
-
-function throwIfAborted(signal?: AbortSignal): void {
-  if (!signal?.aborted) return;
-  if (signal.reason instanceof Error) throw signal.reason;
-  throw new Error("Operation aborted");
-}
-
-function uniqueAddresses(addresses: readonly string[]): string[] {
-  const unique = new Map<string, string>();
-  for (const address of addresses) {
-    const checksum = getAddress(address);
-    const key = checksum.toLowerCase();
-    if (!unique.has(key)) unique.set(key, checksum);
-  }
-  return [...unique.values()];
 }
 
 export async function assertProviderChain(
@@ -93,7 +71,10 @@ async function resolveCandidateBalancesInternal(
   }
 
   const walletAddress = getAddress(options.walletAddress);
-  const tokenAddresses = uniqueAddresses(options.tokenAddresses);
+  const tokenAddresses = uniqueChecksumAddresses(options.tokenAddresses);
+  const multicallAddress = resolveMulticallAddress(options.multicallAddress);
+  const balanceCallData = encodeCall(ERC20_IFACE, "balanceOf", [walletAddress]);
+
   const candidates: CandidateToken[] = [];
   const zeroBalanceAddresses: string[] = [];
   const warnings: DiscoveryWarning[] = [];
@@ -104,15 +85,13 @@ async function resolveCandidateBalancesInternal(
     const calls = chunk.map((target) => ({
       target,
       allowFailure: true,
-      callData: encodeCall(ERC20_IFACE, "balanceOf", [walletAddress]),
+      callData: balanceCallData,
     }));
     const results = await batchStaticCall(
       options.provider,
       calls,
-      options.multicallAddress === undefined
-        ? DEFAULT_MULTICALL3_ADDRESS
-        : options.multicallAddress,
-      { directCallConcurrency },
+      multicallAddress,
+      { directCallConcurrency, chunkSize, signal: options.signal },
     );
 
     for (let index = 0; index < chunk.length; index++) {

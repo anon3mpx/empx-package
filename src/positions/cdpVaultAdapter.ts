@@ -1,98 +1,104 @@
 // ─── MakerDAO-style CDP adapter (Lista/Helio and similar forks) ─────────────────
-// Values CDP positions on Vat/CdpManager-style forks via their convenience
-// `locked(token, user)` / `borrowed(token, user)` getters — verified against
-// lista-dao/lista-dao-contracts' own Interaction.sol (2026-07-03). No NFT/
-// handle involved (unlike MakerDAO mainnet's DssCdpManager wrapper) — the
-// wallet's own address IS the Vat urn key, one urn per (ilk, address).
-
-import { Interface } from "ethers";
-import type { Provider } from "ethers";
-import { batchStaticCall, encodeCall, tryDecode, DEFAULT_MULTICALL3_ADDRESS } from "./multicall.js";
+import { Interface, ZeroAddress, type Provider } from "ethers";
+import { batchStaticCall, encodeCall, resolveMulticallAddress, tryDecode } from "./multicall.js";
+import { fetchTokenMetadata, toUnderlyingAmount } from "./shared.js";
 import { getCdpVaultConfig } from "./cdpVaultConfig.js";
-import type { CdpVaultPosition, UnderlyingAmount } from "./types.js";
+import type { CdpVaultPosition } from "./types.js";
 
 const INTERACTION_IFACE = new Interface([
   "function locked(address token, address usr) view returns (uint256)",
   "function borrowed(address token, address usr) view returns (uint256)",
   "function hay() view returns (address)",
 ]);
-const ERC20_IFACE = new Interface([
-  "function symbol() view returns (string)",
-  "function decimals() view returns (uint8)",
-]);
+const HAY_DATA = encodeCall(INTERACTION_IFACE, "hay");
 
 export interface DetectCdpVaultOptions {
   provider: Provider;
   chainId: number;
   walletAddress: string;
   multicallAddress?: string | null;
+  signal?: AbortSignal;
 }
 
-/**
- * Discovers and values MakerDAO-style CDP positions across all seeded
- * forks/collateral-tokens on a chain. One `locked()`+`borrowed()` pair per
- * seeded collateral token — scales with the seed list, not wallet balances.
- */
 export async function detectCdpVaultPositions(opts: DetectCdpVaultOptions): Promise<CdpVaultPosition[]> {
-  const { provider, chainId, walletAddress } = opts;
-  const multicallAddress = opts.multicallAddress ?? DEFAULT_MULTICALL3_ADDRESS;
+  const { provider, chainId, walletAddress, signal } = opts;
+  const multicallAddress = resolveMulticallAddress(opts.multicallAddress);
 
   const configs = getCdpVaultConfig(chainId);
   if (configs.length === 0) return [];
 
-  const positions: CdpVaultPosition[] = [];
-
+  // Step 1: batch locked + borrowed + hay() across ALL configs in 1 single RPC!
+  const calls: Array<{ target: string; allowFailure: boolean; callData: string }> = [];
+  const configSlices: Array<{ start: number; hayIndex: number }> = [];
   for (const config of configs) {
-    const calls = config.collateralTokens.flatMap((token) => [
-      { target: config.interactionAddress, allowFailure: true, callData: encodeCall(INTERACTION_IFACE, "locked", [token, walletAddress]) },
-      { target: config.interactionAddress, allowFailure: true, callData: encodeCall(INTERACTION_IFACE, "borrowed", [token, walletAddress]) },
-    ]);
-    const results = await batchStaticCall(provider, calls, multicallAddress);
-
-    const active: { token: string; lockedRaw: bigint; borrowedRaw: bigint }[] = [];
-    for (let i = 0; i < config.collateralTokens.length; i++) {
-      const lockedRaw = tryDecode<bigint>(INTERACTION_IFACE, "locked", results[i * 2].returnData, results[i * 2].success) ?? 0n;
-      const borrowedRaw = tryDecode<bigint>(INTERACTION_IFACE, "borrowed", results[i * 2 + 1].returnData, results[i * 2 + 1].success) ?? 0n;
-      if (lockedRaw > 0n || borrowedRaw > 0n) active.push({ token: config.collateralTokens[i], lockedRaw, borrowedRaw });
+    const start = calls.length;
+    for (const token of config.collateralTokens) {
+      calls.push(
+        { target: config.interactionAddress, allowFailure: true, callData: encodeCall(INTERACTION_IFACE, "locked", [token, walletAddress]) },
+        { target: config.interactionAddress, allowFailure: true, callData: encodeCall(INTERACTION_IFACE, "borrowed", [token, walletAddress]) },
+      );
     }
-    if (active.length === 0) continue;
+    const hayIndex = calls.length;
+    calls.push({ target: config.interactionAddress, allowFailure: true, callData: HAY_DATA });
+    configSlices.push({ start, hayIndex });
+  }
 
-    // Stablecoin address is fetched dynamically (not seeded) — different
-    // forks brand it differently (lisUSD/HAY here) but expose it the same way.
-    const [hayResult] = await batchStaticCall(provider, [
-      { target: config.interactionAddress, allowFailure: true, callData: encodeCall(INTERACTION_IFACE, "hay") },
-    ], multicallAddress);
-    const stableAddr = tryDecode<string>(INTERACTION_IFACE, "hay", hayResult.returnData, hayResult.success);
+  const results = await batchStaticCall(provider, calls, multicallAddress, { signal });
 
-    const tokenAddrs = [...new Set([...active.map((a) => a.token), ...(stableAddr ? [stableAddr] : [])])];
-    const metaCalls = tokenAddrs.flatMap((addr) => [
-      { target: addr, allowFailure: true, callData: encodeCall(ERC20_IFACE, "symbol") },
-      { target: addr, allowFailure: true, callData: encodeCall(ERC20_IFACE, "decimals") },
-    ]);
-    const metaResults = await batchStaticCall(provider, metaCalls, multicallAddress);
-    const meta = new Map<string, { symbol: string; decimals: number }>();
-    tokenAddrs.forEach((addr, i) => {
-      const symbol = tryDecode<string>(ERC20_IFACE, "symbol", metaResults[i * 2].returnData, metaResults[i * 2].success) ?? "?";
-      const dec = tryDecode<bigint>(ERC20_IFACE, "decimals", metaResults[i * 2 + 1].returnData, metaResults[i * 2 + 1].success);
-      meta.set(addr, { symbol, decimals: dec !== null ? Number(dec) : 18 });
+  interface ActiveVault {
+    config: typeof configs[number];
+    token: string;
+    lockedRaw: bigint;
+    borrowedRaw: bigint;
+    stableAddr: string | null;
+  }
+  const active: ActiveVault[] = [];
+  for (let ci = 0; ci < configs.length; ci++) {
+    const config = configs[ci];
+    const { start, hayIndex } = configSlices[ci];
+    const stableAddr = tryDecode<string>(
+      INTERACTION_IFACE, "hay", results[hayIndex].returnData, results[hayIndex].success,
+    );
+    for (let ti = 0; ti < config.collateralTokens.length; ti++) {
+      const base = start + ti * 2;
+      const lockedRaw = tryDecode<bigint>(
+        INTERACTION_IFACE, "locked", results[base].returnData, results[base].success,
+      ) ?? 0n;
+      const borrowedRaw = tryDecode<bigint>(
+        INTERACTION_IFACE, "borrowed", results[base + 1].returnData, results[base + 1].success,
+      ) ?? 0n;
+      if (lockedRaw > 0n || borrowedRaw > 0n) {
+        active.push({ config, token: config.collateralTokens[ti], lockedRaw, borrowedRaw, stableAddr });
+      }
+    }
+  }
+  if (active.length === 0) return [];
+
+  const tokenAddrs = active.flatMap((a) => (a.stableAddr ? [a.token, a.stableAddr] : [a.token]));
+  const metaMap = await fetchTokenMetadata(provider, chainId, tokenAddrs, multicallAddress, signal);
+
+  const positions: CdpVaultPosition[] = [];
+  for (const a of active) {
+    const collMeta = metaMap.get(a.token.toLowerCase());
+    if (!collMeta || collMeta.decimals === null) continue;
+    const stableMeta = a.stableAddr ? metaMap.get(a.stableAddr.toLowerCase()) : undefined;
+    const stableDecimals = stableMeta?.decimals ?? (a.stableAddr ? null : 18);
+    if (stableDecimals === null) continue;
+
+    positions.push({
+      type: "cdp-vault",
+      kind: "makerdao-style-cdp",
+      chainId,
+      interactionAddress: a.config.interactionAddress,
+      protocolLabel: a.config.label,
+      collateral: toUnderlyingAmount(a.token, collMeta.symbol, collMeta.decimals, a.lockedRaw),
+      debt: toUnderlyingAmount(
+        a.stableAddr ?? ZeroAddress,
+        stableMeta?.symbol ?? "?",
+        stableDecimals,
+        a.borrowedRaw,
+      ),
     });
-
-    const mk = (addr: string, amt: bigint): UnderlyingAmount => {
-      const m = meta.get(addr) ?? { symbol: "?", decimals: 18 };
-      return { tokenAddress: addr, symbol: m.symbol, decimals: m.decimals, amountRaw: amt, amount: Number(amt) / 10 ** m.decimals };
-    };
-
-    for (const a of active) {
-      positions.push({
-        type: "cdp-vault",
-        kind: "makerdao-style-cdp",
-        chainId,
-        interactionAddress: config.interactionAddress,
-        protocolLabel: config.label,
-        collateral: mk(a.token, a.lockedRaw),
-        debt: mk(stableAddr ?? "0x0000000000000000000000000000000000000000", a.borrowedRaw),
-      });
-    }
   }
 
   return positions;
