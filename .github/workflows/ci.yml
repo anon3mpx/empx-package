@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+    branches:
+      - main
+      - develop
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Release check (Node ${{ matrix.node-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [20, 24]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify SDK_VERSION matches package.json
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const src = fs.readFileSync("src/version.ts", "utf8");
+            const match = src.match(/SDK_VERSION\s*=\s*["'\'']([^"'\'']+)["'\'']/);
+            if (!match || match[1] !== pkg.version) {
+              console.error(`Version mismatch: package.json=${pkg.version}, src/version.ts=${match ? match[1] : "<missing>"}`);
+              process.exit(1);
+            }
+            console.log(`Version OK: ${pkg.version}`);
+          '
+
+      - name: Run release checks
+        run: npm run release:check

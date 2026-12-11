@@ -1,0 +1,113 @@
+name: Publish to npm
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run npm publish --dry-run without publishing"
+        type: boolean
+        default: true
+      dist_tag:
+        description: "Optional npm dist-tag override (defaults to latest, or next for prereleases)"
+        type: string
+        default: ""
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Build, verify, and publish
+    runs-on: ubuntu-latest
+    # Uncomment if you gate releases behind a GitHub Environment:
+    # environment: npm-publish
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Verify version, tag, and dist-tag
+        id: meta
+        env:
+          INPUT_DIST_TAG: ${{ inputs.dist_tag }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const src = fs.readFileSync("src/version.ts", "utf8");
+            const match = src.match(/SDK_VERSION\s*=\s*["'\'']([^"'\'']+)["'\'']/);
+            if (!match || match[1] !== pkg.version) {
+              console.error(`Version mismatch: package.json=${pkg.version}, src/version.ts=${match ? match[1] : "<missing>"}`);
+              process.exit(1);
+            }
+            if (process.env.GITHUB_REF_TYPE === "tag") {
+              const expectedTag = `v${pkg.version}`;
+              if (process.env.GITHUB_REF_NAME !== expectedTag) {
+                console.error(`Git tag ${process.env.GITHUB_REF_NAME} does not match package.json version (${expectedTag})`);
+                process.exit(1);
+              }
+            }
+            const override = (process.env.INPUT_DIST_TAG || "").trim();
+            const distTag = override || (pkg.version.includes("-") ? "next" : "latest");
+            if (!/^[a-zA-Z0-9._-]+$/.test(distTag)) {
+              console.error(`Invalid dist-tag: ${distTag}`);
+              process.exit(1);
+            }
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${pkg.version}\ndist_tag=${distTag}\n`);
+            console.log(`Publishing ${pkg.name}@${pkg.version} (tag: ${distTag})`);
+          '
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run release checks
+        run: npm run release:check
+
+      - name: Publish to npm
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+          DIST_TAG: ${{ steps.meta.outputs.dist_tag }}
+          IS_PRIVATE_REPO: ${{ github.event.repository.private }}
+        run: |
+          set -euo pipefail
+
+          args=(publish --access public --ignore-scripts --tag "$DIST_TAG")
+
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Running npm publish dry-run (no package will be published)..."
+            npm "${args[@]}" --dry-run
+            exit 0
+          fi
+
+          if [ "$IS_PRIVATE_REPO" = "false" ]; then
+            args+=(--provenance)
+          fi
+
+          if [ -n "$NPM_TOKEN" ]; then
+            npmrc_file="$(mktemp)"
+            trap 'rm -f "$npmrc_file"' EXIT
+            chmod 600 "$npmrc_file"
+            printf '%s\n' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$npmrc_file"
+            export NPM_CONFIG_USERCONFIG="$npmrc_file"
+            export NODE_AUTH_TOKEN="$NPM_TOKEN"
+            echo "Authenticating with NPM_TOKEN secret..."
+          else
+            echo "NPM_TOKEN secret not set; authenticating via npm Trusted Publishing (OIDC)..."
+          fi
+
+          npm "${args[@]}"
