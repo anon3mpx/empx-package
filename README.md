@@ -180,6 +180,7 @@ HyperEVM (`999`), and Berachain (`80094`).
 | Robinhood Chain | 4663 | ETH |
 | Elysium | 99901 | HYPE |
 | Arc | 5042 | USDC (ERC-20 swaps only) |
+| Cronos | 25 | CRO |
 
 Arc has no wrapped native token, so its router swaps ERC-20 tokens only.
 On Arc (`5042`), every native-token entry point (swaps, quotes, wrap and

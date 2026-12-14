@@ -16,6 +16,7 @@ export const CHAIN_IDS = {
   ROBINHOOD: 4663,
   ELYSIUM: 99901,
   ARC: 5042,
+  CRONOS: 25,
 } as const;
 
 export type SupportedChainId = (typeof CHAIN_IDS)[keyof typeof CHAIN_IDS];

@@ -367,6 +367,44 @@
       "0xb018d450eCE36a9B4cb6ea620C8C361F25749874"
     ]
   },
+  "cronos": {
+    "chainId": 25,
+    "name": "Cronos",
+    "usesPLS": false,
+    "nativeSwapFns": {
+      "fromNative": "swapNoSplitFromETH",
+      "toNative": "swapNoSplitToETH"
+    },
+    "nativeCurrency": {
+      "name": "Cronos",
+      "symbol": "CRO",
+      "decimals": 18
+    },
+    "rpcUrl": "https://evm.cronos.org",
+    "ROUTER_ADDRESS": "0x097797df06707cf77322E3f7620e29Fdb04268d3",
+    "NATIVE_ADDRESS": "0x0000000000000000000000000000000000000000",
+    "WRAPPED_NATIVE": "0x5C7F8A570d578ED84E63fdFA7b1eE72dEae1AE23",
+    "USD_STABLE": "0xc21223249CA28397B4B6541dfFaEcC539BfF0c59",
+    "USD_STABLE_DECIMALS": 6,
+    "STABLE_TOKENS": [
+      "0xc21223249CA28397B4B6541dfFaEcC539BfF0c59",
+      "0x3D7F2C478aAfdB65542BCB44bCeeC05849999d2D",
+      "0x66e428c3f67a68878562e79A0234c1F83c208770"
+    ],
+    "TRUSTED_TOKENS": [
+      "0x5C7F8A570d578ED84E63fdFA7b1eE72dEae1AE23",
+      "0xc21223249CA28397B4B6541dfFaEcC539BfF0c59",
+      "0x3D7F2C478aAfdB65542BCB44bCeeC05849999d2D"
+    ],
+    "ADAPTERS": [
+      "0xAD1026c73A7D7d3A47f7f4927345B329985D7ffd",
+      "0xC69ADb4E3a597203AcC182725Cc83684571642Ec",
+      "0x1C7fCEFe8d37B09dD7E9ABeC912A2106CAD55670",
+      "0x33af1695AA19aAab2B0B0A2f5AAEc35C999EBC04",
+      "0xe5E108A8ADF9cB5fb1CF1642C2E1E1980CA1A2BC",
+      "0xFCc2Dd827E5E398a3288f31f7fF2e4124199001a"
+    ]
+  },
   "elysium": {
     "chainId": 99901,
     "name": "Elysium",

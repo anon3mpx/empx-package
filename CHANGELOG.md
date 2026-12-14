@@ -7,6 +7,9 @@ All notable changes to this SDK are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+- Cronos (`25`) in `src/chains/all_chains.json`, with `CHAIN_IDS.CRONOS`. Router is `0x097797df06707cf77322E3f7620e29Fdb04268d3`. Its six adapters and its WCRO, USDC.e, and native USDC trusted tokens match the live router. Cronos uses single-route swaps only.
+
 ---
 
 ## [2.8.0] - 2026-12-12

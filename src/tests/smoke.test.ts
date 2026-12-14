@@ -36,7 +36,7 @@ function assert(condition: boolean, name: string, detail?: string) {
 console.log("\n─── Chain registry ───");
 
 const allChains = getAllChains();
-assert(allChains.length >= 17, "getAllChains returns >= 17 chains", `got ${allChains.length}`);
+assert(allChains.length >= 18, "getAllChains returns >= 18 chains", `got ${allChains.length}`);
 
 const chainIds = getSupportedChainIds();
 assert(chainIds.includes(42161), "getSupportedChainIds includes Arbitrum");
@@ -83,6 +83,7 @@ const NEW_CHAIN_DEPLOYMENTS = [
   { id: CHAIN_IDS.ROBINHOOD, chainId: 4663, router: "0x9F6296CA22c647E3Dc651772Ab1255A707db1C38", adapters: 32, native: true },
   { id: CHAIN_IDS.ELYSIUM, chainId: 99901, router: "0x097797df06707cf77322E3f7620e29Fdb04268d3", adapters: 5, native: true },
   { id: CHAIN_IDS.ARC, chainId: 5042, router: "0x2eA2Dd74Fa94eb5e6D2479b5F5d5b986C35691E7", adapters: 16, native: false },
+  { id: CHAIN_IDS.CRONOS, chainId: 25, router: "0x097797df06707cf77322E3f7620e29Fdb04268d3", adapters: 6, native: true },
 ];
 for (const dep of NEW_CHAIN_DEPLOYMENTS) {
   assert(dep.id === dep.chainId, `CHAIN_IDS entry for ${dep.chainId}`);
